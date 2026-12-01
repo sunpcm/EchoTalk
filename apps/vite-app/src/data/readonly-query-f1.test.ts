@@ -9,11 +9,13 @@ import { createReadQuery } from "./readonly-query";
 import type { Fetcher, Page, QueryProfile, QueryState, ReadQuerySource } from "./readonly-query";
 import { useActiveSessionsQuery } from "./use-active-sessions-query";
 import { useDailyProgressQuery } from "./use-daily-progress-query";
+import { useWeeklyGrammarQuery } from "./use-weekly-grammar-query";
 import { useWeeklyProgressQuery } from "./use-weekly-progress-query";
 
 vi.mock("@/lib/api", () => ({
   getDailyProgress: vi.fn(),
   getWeeklyProgress: vi.fn(),
+  getWeeklyGrammar: vi.fn(),
   listSessions: vi.fn(),
   listActiveSessions: vi.fn(),
 }));
@@ -325,6 +327,71 @@ describe("F1：data 层结算与身份契约", () => {
     expect(sequence.query.getState().cursor).toBe("cursor-1");
   });
 
+  it.each([
+    { name: "业务写互锁", lifecycle: visible(), writeBlocked: true },
+    { name: "hidden", lifecycle: hidden(), writeBlocked: false },
+    {
+      name: "offline",
+      lifecycle: { visibility: "visible", online: false } as WebLifecycleSnapshot,
+      writeBlocked: false,
+    },
+  ])(
+    "真实 AS profile $name 拒绝列表和更多入口，不误触 suspend，重开不补发",
+    async ({ lifecycle, writeBlocked }) => {
+      const fetcher = vi.mocked(api.listActiveSessions);
+      fetcher
+        .mockResolvedValueOnce({ items: [session("first")], next_cursor: "cursor-1" })
+        .mockResolvedValueOnce({ items: [session("next")], next_cursor: null });
+      const open = { lifecycle: visible(), writeBlocked: false };
+      const { result, rerender } = renderHook(
+        (gate: { lifecycle: WebLifecycleSnapshot; writeBlocked: boolean }) =>
+          useActiveSessionsQuery({
+            getLifecycle: () => gate.lifecycle,
+            isWriteBlocked: () => gate.writeBlocked,
+          }),
+        { initialProps: open },
+      );
+
+      act(() => result.current.fetchActiveSessions());
+      await actFlush();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenNthCalledWith(1);
+      const ready = {
+        sessions: [session("first")],
+        nextCursor: "cursor-1",
+        queriedIdentity: { principal: principalOf(), revision: 1 },
+        loading: false,
+        loadingMore: false,
+        error: false,
+        loadMoreError: false,
+      };
+      expect(result.current).toMatchObject(ready);
+
+      rerender({ lifecycle, writeBlocked });
+      // 直接调用真实 data hook，不依赖组件禁用按钮，也不派发 suspend 事件。
+      act(() => result.current.fetchActiveSessions());
+      act(() => result.current.loadMore());
+      await actFlush();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(result.current).toMatchObject(ready);
+
+      rerender(open);
+      await actFlush();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(result.current).toMatchObject(ready);
+
+      act(() => result.current.loadMore());
+      await actFlush();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher).toHaveBeenNthCalledWith(2, { cursor: "cursor-1" });
+      expect(result.current).toMatchObject({
+        ...ready,
+        sessions: [session("first"), session("next")],
+        nextCursor: null,
+      });
+    },
+  );
+
   it("AS queriedIdentity 仅首屏成功提交，取消与 more 成功都不提交", async () => {
     const primary = deferred<api.SessionListResponse>();
     const canceledPrimary = deferred<api.SessionListResponse>();
@@ -557,6 +624,60 @@ describe("F1：data 层真实 DP profile", () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("真实 WG/DP profile 离线显式 retry 不发请求，分别清除和保留已有首屏错误", async () => {
+    const grammar = vi.mocked(api.getWeeklyGrammar);
+    const daily = vi.mocked(api.getDailyProgress);
+    const sessions = vi.mocked(api.listSessions);
+    grammar.mockRejectedValueOnce(new Error("grammar-error"));
+    daily.mockRejectedValueOnce(new Error("daily-error"));
+    sessions.mockResolvedValueOnce({ items: [], next_cursor: null });
+    const { result } = renderHook(() => ({
+      wg: useWeeklyGrammarQuery(),
+      dp: useDailyProgressQuery(),
+    }));
+    await actFlush();
+    expect(result.current.wg).toMatchObject({ phase: "error", paused: false });
+    expect(result.current.dp).toMatchObject({ error: true, loading: false });
+    expect(grammar).toHaveBeenCalledTimes(1);
+    expect(daily).toHaveBeenCalledTimes(1);
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(adapters).toHaveLength(2);
+
+    // 仅改变当前 lifecycle snapshot；验证显式入口自身过 gate，不借助 suspend 监听器。
+    for (const adapter of adapters) {
+      adapter.snapshot = { visibility: "visible", online: false };
+    }
+    act(() => result.current.wg.retry());
+    act(() => result.current.dp.refresh());
+    await actFlush();
+    expect(result.current.wg).toMatchObject({ phase: "idle", paused: true, items: [] });
+    expect(result.current.dp).toMatchObject({ error: true, loading: false, loadMoreError: false });
+    expect(grammar).toHaveBeenCalledTimes(1);
+    expect(daily).toHaveBeenCalledTimes(1);
+    expect(sessions).toHaveBeenCalledTimes(1);
+
+    for (const adapter of adapters) adapter.snapshot = visible();
+    grammar.mockResolvedValueOnce({
+      start: "2026-11-09T00:00:00Z",
+      end: "2026-11-16T00:00:00Z",
+      total_errors: 0,
+      items: [],
+    });
+    daily.mockResolvedValueOnce({ completed_sessions: 1, total_turns: 2 });
+    sessions.mockResolvedValueOnce({ items: [], next_cursor: null });
+    await actFlush();
+    expect(grammar).toHaveBeenCalledTimes(1);
+    expect(daily).toHaveBeenCalledTimes(1);
+    act(() => result.current.wg.retry());
+    act(() => result.current.dp.refresh());
+    await actFlush();
+    expect(grammar).toHaveBeenCalledTimes(2);
+    expect(daily).toHaveBeenCalledTimes(2);
+    expect(sessions).toHaveBeenCalledTimes(2);
+    expect(result.current.wg).toMatchObject({ phase: "ready", paused: false });
+    expect(result.current.dp).toMatchObject({ error: false, loading: false });
   });
 
   it("真实 DP profile concurrent=override 最新覆盖，旧迟到结果不写回", async () => {
