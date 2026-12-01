@@ -45,6 +45,7 @@ CI_DATABASE_NAME = "echotalk_test"
 CI_DATABASE_ROLE = "echotalk"
 SERVER_VERSION_NUM = "150019"
 CHECK_STATE = "23514"
+FOREIGN_KEY_STATE = "23503"
 IDENTITY_STATE = "428C9"
 
 EXPECTED_COLUMNS = {
@@ -508,7 +509,7 @@ class SyntheticRows:
         self.grammar_id = uuid4()
         self.now = datetime.now(UTC).replace(microsecond=0)
 
-    async def seed(self, db: AsyncSession) -> None:
+    async def seed_user(self, db: AsyncSession) -> None:
         await db.execute(
             sa.text(
                 """
@@ -527,6 +528,9 @@ class SyntheticRows:
                 "created_at": self.now,
             },
         )
+
+    async def seed(self, db: AsyncSession) -> None:
+        await self.seed_user(db)
         await db.execute(
             sa.text(
                 """
@@ -802,6 +806,146 @@ async def _reject_event(
         sqlstate=CHECK_STATE,
         constraint=constraint,
     )
+
+
+# Each FK gets its own transaction/fixture and observable pytest test ID.
+# Use observation rows for the session/job insert controls so the completed-Job
+# partial unique index cannot mask the FK rejection.
+FK_EVENT_TYPES = (
+    ("user_id", "baseline_snapshot"),
+    ("session_id", "pronunciation_observation"),
+    ("analysis_job_id", "pronunciation_observation"),
+    ("pronunciation_assessment_id", "pronunciation_observation"),
+    ("grammar_error_id", "grammar_observation"),
+    ("skill_id", "baseline_snapshot"),
+)
+
+
+async def _ledger_row(db: AsyncSession, key: str) -> dict[str, Any] | None:
+    result = await db.execute(
+        sa.select(LearningEvent.__table__).where(LearningEvent.idempotency_key == key)
+    )
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+def _parent_statement(column: str, *, delete: bool = False) -> sa.TextClause:
+    # Only the six frozen schema FK targets can become SQL identifiers.
+    table, primary_key, _ = EXPECTED_FKS[column]
+    sql = (
+        f'DELETE FROM "{table}" WHERE "{primary_key}" = :parent_id '
+        f'RETURNING "{primary_key}"'
+        if delete
+        else f'SELECT * FROM "{table}" WHERE "{primary_key}" = :parent_id'
+    )
+    return sa.text(sql).bindparams(
+        sa.bindparam("parent_id", type_=INSERT_TYPES[column])
+    )
+
+
+async def _parent_row(
+    db: AsyncSession, column: str, parent_id: Any
+) -> dict[str, Any] | None:
+    result = await db.execute(_parent_statement(column), {"parent_id": parent_id})
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+@pytest.mark.parametrize(
+    ("column", "event_type"),
+    FK_EVENT_TYPES,
+    ids=[column for column, _ in FK_EVENT_TYPES],
+)
+async def test_missing_fk_reference_is_rejected(
+    db: AsyncSession, column: str, event_type: str
+) -> None:
+    rows = SyntheticRows()
+    await rows.seed(db)
+    valid = rows.event(event_type, ":fk-control")
+    parent_id = valid[column]
+    assert parent_id is not None
+    parent_before = await _parent_row(db, column, parent_id)
+    assert parent_before is not None
+
+    # Positive control: same event shape and real referenced parent.
+    await _insert(db, valid)
+    original = await _ledger_row(db, valid["idempotency_key"])
+    assert original is not None
+    assert original[column] == parent_id
+
+    missing_id = f"missing_{uuid4().hex}" if column == "skill_id" else uuid4()
+    assert await _parent_row(db, column, missing_id) is None
+    invalid = {**valid, "idempotency_key": valid["idempotency_key"] + ":missing"}
+    invalid[column] = missing_id
+    await _reject(
+        db,
+        lambda: _insert(db, invalid),
+        sqlstate=FOREIGN_KEY_STATE,
+        constraint=f"learning_events_{column}_fkey",
+    )
+
+    assert await _ledger_row(db, invalid["idempotency_key"]) is None
+    assert await _ledger_row(db, valid["idempotency_key"]) == original
+    assert await _parent_row(db, column, parent_id) == parent_before
+
+
+@pytest.mark.parametrize(
+    ("column", "event_type"),
+    FK_EVENT_TYPES,
+    ids=[column for column, _ in FK_EVENT_TYPES],
+)
+async def test_parent_delete_is_restricted_by_learning_event(
+    db: AsyncSession, column: str, event_type: str
+) -> None:
+    rows = SyntheticRows()
+    await rows.seed(db)
+    event = rows.event(event_type, ":fk-delete")
+    if column == "user_id":
+        # A standalone user has no sessions or other referencing rows, so only
+        # learning_events can reject the DELETE. Reuse the real fixture's seed.
+        standalone = SyntheticRows()
+        await standalone.seed_user(db)
+        event["user_id"] = standalone.user_id
+    elif column == "session_id":
+        # A session delete cascades to analysis_jobs. Isolate the independent
+        # session FK with the same owner's completed session and an existing
+        # job from another session; otherwise the job/assessment FK or an
+        # unrelated child could reject the statement first. This is a schema
+        # probe, not a valid writer operation or a claim of ownership checking.
+        event = rows.event("analysis_completed", ":fk-delete")
+        event["analysis_job_id"] = rows.pronunciation_job_id
+
+    parent_id = event[column]
+    assert parent_id is not None
+    parent_before = await _parent_row(db, column, parent_id)
+    assert parent_before is not None
+    delete = _parent_statement(column, delete=True)
+
+    # With NO ledger row the exact same DELETE must succeed. Roll back the
+    # savepoint to restore this and any cascaded synthetic rows before probing.
+    assert await _ledger_row(db, event["idempotency_key"]) is None
+    savepoint = await db.begin_nested()
+    try:
+        result = await db.execute(delete, {"parent_id": parent_id})
+        assert result.scalar_one() == parent_id
+        assert await _parent_row(db, column, parent_id) is None
+    finally:
+        await savepoint.rollback()
+
+    assert await _parent_row(db, column, parent_id) == parent_before
+    await _insert(db, event)
+    original = await _ledger_row(db, event["idempotency_key"])
+    assert original is not None
+    assert original[column] == parent_id
+
+    await _reject(
+        db,
+        lambda: db.execute(delete, {"parent_id": parent_id}),
+        sqlstate=FOREIGN_KEY_STATE,
+        constraint=f"learning_events_{column}_fkey",
+    )
+    assert await _parent_row(db, column, parent_id) == parent_before
+    assert await _ledger_row(db, event["idempotency_key"]) == original
 
 
 async def test_postgres_schema_identity_counts_fks_and_indexes(

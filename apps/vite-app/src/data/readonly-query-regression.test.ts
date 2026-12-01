@@ -635,6 +635,81 @@ describe("readonly-query 同步回调与传输代际 R2 回归", () => {
     });
   });
 
+  it("more fetcher 同步 throw 立即分类并释放槽，保留 cursor 供显式重试", async () => {
+    const error = {
+      status: 503,
+      body: "sync-more-body-canary",
+      message: "sync-more-message-canary",
+    };
+    const classifyError = vi.fn<(error: unknown) => ReadErrorKind>().mockReturnValue("http");
+    const retry = deferred<Page<SessionItem>>();
+    const fetcher = vi
+      .fn<Fetcher<null, SessionItem>>()
+      .mockResolvedValueOnce(pages(["first"], "cursor-1"))
+      .mockImplementationOnce(() => {
+        throw error;
+      })
+      .mockReturnValueOnce(retry.promise);
+    const { query } = makeQuery(
+      { resolveContext: () => ({ eligible: true, context: null }) },
+      fetcher,
+      {
+        principal: principalOf(),
+        revision: 1,
+        lifecycle: visibleLifecycle(),
+        classifyError,
+      },
+    );
+
+    query.refresh();
+    await flush();
+    expect(query.getState()).toMatchObject({
+      phase: "ready",
+      items: [{ id: "first" }],
+      cursor: "cursor-1",
+      errorKind: null,
+    });
+
+    // 不等 microtask：同步 throw 必须在本次 loadMore 调用内安全结算并释放更多槽。
+    expect(() => query.loadMore()).not.toThrow();
+    expect(classifyError).toHaveBeenCalledExactlyOnceWith(error);
+    expect(query.getState()).toMatchObject({
+      phase: "ready",
+      items: [{ id: "first" }],
+      cursor: "cursor-1",
+      errorKind: null,
+      more: "error",
+      moreErrorKind: "http",
+    });
+    expect(JSON.stringify(query.getState())).not.toContain("sync-more-body-canary");
+    expect(JSON.stringify(query.getState())).not.toContain("sync-more-message-canary");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    query.loadMore();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenNthCalledWith(2, null, { cursor: "cursor-1", signal: null });
+    expect(fetcher).toHaveBeenNthCalledWith(3, null, { cursor: "cursor-1", signal: null });
+    expect(query.getState()).toMatchObject({
+      phase: "ready",
+      more: "loading",
+      moreErrorKind: null,
+      cursor: "cursor-1",
+    });
+    query.loadMore();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    retry.resolve(pages(["next"], null));
+    await flush();
+    expect(query.getState()).toMatchObject({
+      phase: "ready",
+      items: [{ id: "first" }, { id: "next" }],
+      cursor: null,
+      errorKind: null,
+      more: "ready",
+      moreErrorKind: null,
+    });
+  });
+
   it("primary loading 通知内同步 dispose 后不得发起 fetch", () => {
     const fetcher = vi
       .fn<Fetcher<null, SessionItem>>()
