@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RecommendedScenarios } from "./RecommendedScenarios";
 import * as api from "@/lib/api";
+import * as auth from "@/lib/auth";
 import { useConversationStore } from "@/store/conversation";
 import { zhCN } from "@/i18n/zh-CN";
 
@@ -13,6 +14,7 @@ vi.mock("@/lib/api", () => ({
 describe("RecommendedScenarios UX & Accessibility", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     useConversationStore.setState({
       connectionState: "idle",
       selectedScenario: null,
@@ -44,8 +46,17 @@ describe("RecommendedScenarios UX & Accessibility", () => {
 
     // Verify difficulty badge has context label and title
     const cefrBadge = screen.getByText("B2");
-    expect(cefrBadge).toHaveAttribute("title", "难度：B2");
-    expect(cefrBadge).toHaveAttribute("aria-label", "难度：B2");
+    expect(cefrBadge).toHaveAttribute("title", "课程材料难度：B2");
+    expect(cefrBadge).toHaveAttribute("aria-label", "课程材料难度：B2");
+    const difficulty = screen.getByRole("combobox", { name: "口语难度：Job Interview" });
+    expect(difficulty).toHaveValue("basic");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "基础（高中）",
+      "进阶（四级）",
+      "挑战（六级）",
+    ]);
+    await userEvent.selectOptions(difficulty, "advanced");
+    expect(cefrBadge).toHaveTextContent("B2");
 
     // Verify enter button has disambiguated aria-label
     const enterButton = screen.getByRole("button", {
@@ -161,6 +172,7 @@ describe("RecommendedScenarios UX & Accessibility", () => {
       name: "进入练习：Ordering Coffee",
     });
     expect(enterButton).toBeDisabled();
+    expect(screen.getByRole("combobox")).toBeDisabled();
     expect(enterButton).toHaveAttribute("aria-busy", "true");
     expect(enterButton).toHaveTextContent("检测服务中...");
   });
@@ -197,8 +209,82 @@ describe("RecommendedScenarios UX & Accessibility", () => {
     });
     await userEvent.click(enterButton);
 
-    expect(startSessionMock).toHaveBeenCalledWith("scenario");
+    expect(startSessionMock).toHaveBeenCalledWith("scenario", undefined, "basic");
     expect(useConversationStore.getState().selectedScenario?.scenario_name).toBe("travel_airport");
+  });
+
+  it("shares the remembered level across entries and isolates account changes", async () => {
+    const originalStart = useConversationStore.getState().startSession;
+    const startSessionMock = vi.fn().mockResolvedValue(undefined);
+    useConversationStore.setState({ startSession: startSessionMock });
+    const first = { state: "authenticated", principal: { issuer: "one", subject: "a" } } as const;
+    const second = { state: "authenticated", principal: { issuer: "one", subject: "b" } } as const;
+    const snapshot = vi.spyOn(auth, "getAuthSnapshot").mockReturnValue(first);
+    let listener: ((snapshot: auth.AuthSnapshot) => void) | undefined;
+    const subscription = vi.spyOn(auth, "subscribeAuthSnapshot").mockImplementation((callback) => {
+      listener = callback;
+      return () => {
+        listener = undefined;
+      };
+    });
+    vi.mocked(api.getRecommendedCurriculum).mockResolvedValue({
+      weakest_skill: "word_stress",
+      weakest_skill_mastery: 0.5,
+      target_level: "B1",
+      recommendations: [
+        "business_meeting_greetings",
+        "th_minimal_pairs",
+        "hotel_checkin_roleplay",
+      ].map((scenario_name) => ({
+        scenario_name,
+        difficulty_cefr: "B1",
+        category: "conversation",
+        focus_skills: ["word_stress"],
+        system_prompt_template: "",
+      })),
+    });
+
+    try {
+      const { unmount } = render(<RecommendedScenarios />);
+      await screen.findByRole("combobox", { name: "口语难度：Business Meeting Greetings" });
+      const choices = screen.getAllByRole("combobox");
+      expect(choices).toHaveLength(3);
+      for (const choice of choices) {
+        expect(choice).toHaveValue("basic");
+      }
+      await userEvent.selectOptions(choices[1], "advanced");
+      for (const choice of choices) expect(choice).toHaveValue("advanced");
+      await userEvent.click(screen.getByRole("button", { name: "进入练习：Th Minimal Pairs" }));
+      expect(startSessionMock).toHaveBeenCalledWith("scenario", undefined, "advanced");
+      expect(useConversationStore.getState().selectedScenario?.scenario_name).toBe(
+        "th_minimal_pairs",
+      );
+      act(() => {
+        snapshot.mockReturnValue(second);
+        listener?.(second);
+      });
+      const secondChoice = await screen.findByRole("combobox", {
+        name: "口语难度：Business Meeting Greetings",
+      });
+      expect(secondChoice).toHaveValue("basic");
+      await userEvent.selectOptions(secondChoice, "intermediate");
+      act(() => {
+        snapshot.mockReturnValue(first);
+        listener?.(first);
+      });
+      expect(
+        await screen.findByRole("combobox", { name: "口语难度：Business Meeting Greetings" }),
+      ).toHaveValue("advanced");
+      unmount();
+      render(<RecommendedScenarios />);
+      expect(
+        await screen.findByRole("combobox", { name: "口语难度：Business Meeting Greetings" }),
+      ).toHaveValue("advanced");
+    } finally {
+      snapshot.mockRestore();
+      subscription.mockRestore();
+      useConversationStore.setState({ startSession: originalStart });
+    }
   });
 
   it("keeps the section title while loading and announces it as a status", () => {

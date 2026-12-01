@@ -101,6 +101,10 @@ def compute_session_fingerprint(body: SessionCreate) -> str:
             "material_id": body.goal_binding.material_id,
             "material_version": body.goal_binding.material_version,
         }
+    if body.effective_speaking_difficulty is not None:
+        canonical_data["speaking_difficulty"] = body.effective_speaking_difficulty
+    if body.scenario_name is not None:
+        canonical_data["scenario_name"] = body.scenario_name
     canonical_json = json.dumps(
         canonical_data,
         sort_keys=True,

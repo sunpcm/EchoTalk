@@ -1,6 +1,7 @@
 /** Startup orchestration with live ports; construction performs no runtime reads. */
 import type { AuthPrincipal } from "@/lib/auth";
-import type { DocContext, SessionGoalBindingInput } from "@/lib/api";
+import type { CreateSessionOptions, DocContext, SessionGoalBindingInput } from "@/lib/api";
+import type { SpeakingDifficulty } from "@/lib/speakingDifficulty";
 import type { LifecycleAdapter, LifecycleOptions } from "@/platform";
 import {
   canStartConversationSession,
@@ -56,7 +57,12 @@ export interface StartupPorts {
 
 /** Returns the original async startup sequence, without introducing an await boundary. */
 export function createConversationStartup(ports: StartupPorts) {
-  const runStartup = async (mode: string, docContext?: DocContext, readinessOnly = false) => {
+  const runStartup = async (
+    mode: string,
+    docContext?: DocContext,
+    readinessOnly = false,
+    speakingDifficulty?: SpeakingDifficulty,
+  ) => {
     // 1. 防止重复调用（如双击或 StrictMode 双渲染），在途能力查询和启动去重
     if (!canStartConversationSession(ports.get()._sessionState)) return;
 
@@ -436,11 +442,19 @@ export function createConversationStartup(ports: StartupPorts) {
     };
 
     try {
-      const session = startSelection.goalBinding
-        ? await ports.api.createSession(mode, docContext, {
-            goalBinding: startSelection.goalBinding,
-          })
-        : await ports.api.createSession(mode, docContext);
+      const createOptions: CreateSessionOptions = {
+        ...(startSelection.goalBinding ? { goalBinding: startSelection.goalBinding } : {}),
+        ...(mode === "scenario" && speakingDifficulty
+          ? {
+              speakingDifficulty,
+              ...(startSelection.scenarioName ? { scenarioName: startSelection.scenarioName } : {}),
+            }
+          : {}),
+      };
+      const session =
+        Object.keys(createOptions).length > 0
+          ? await ports.api.createSession(mode, docContext, createOptions)
+          : await ports.api.createSession(mode, docContext);
       if (!checkOrRelease()) return;
       if (typeof session.id !== "string" || session.id.trim() === "") {
         throw new Error(ports.messages().startFailed);

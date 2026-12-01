@@ -2268,6 +2268,54 @@ describe("G-WIRE curriculum goals and session binding", { timeout: 30_000 }, () 
     assert.equal("goal_binding" in th, false);
   });
 
+  it("validates catalog scenario levels and fingerprints the effective selection", async () => {
+    const post = (body, key) =>
+      timedFetch(instance.baseUrl + "/api/sessions", {
+        method: "POST",
+        headers: {
+          ...AUTH_HEADER,
+          "Content-Type": "application/json",
+          ...(key ? { "Idempotency-Key": key } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const body = {
+      mode: "scenario",
+      scenario_name: "business_meeting_greetings",
+      goal_binding: { material_id: "mat_biz_greet_b1", material_version: 1 },
+    };
+    const key = "d8fb8ecc-a1cb-4aa6-87df-6372da102c28";
+    const created = await post(body, key);
+    assert.equal(created.status, 200);
+    const createdId = (await created.json()).id;
+    const replay = await post({ ...body, speaking_difficulty: "basic" }, key);
+    assert.equal(replay.status, 200);
+    assert.equal((await replay.json()).id, createdId);
+    const changed = await post({ ...body, speaking_difficulty: "advanced" }, key);
+    assert.equal(changed.status, 409);
+    await changed.json();
+    for (const level of ["basic", "intermediate", "advanced"]) {
+      const response = await post({
+        mode: "scenario",
+        scenario_name: "th_minimal_pairs",
+        speaking_difficulty: level,
+      });
+      assert.equal(response.status, 200);
+      await response.json();
+    }
+    for (const invalid of [
+      { ...body, speaking_difficulty: "B2" },
+      { ...body, scenario_name: "hotel_checkin_roleplay" },
+      { mode: "scenario", scenario_name: "not_in_catalog" },
+      { mode: "free_talk", speaking_difficulty: "basic" },
+      { mode: "doc_chat", scenario_name: "restaurant_ordering" },
+    ]) {
+      const response = await post(invalid);
+      assert.equal(response.status, 422);
+      await response.json();
+    }
+  });
+
   it("uses the minimal binding in idempotency fingerprint and rejects forged goals", async () => {
     const key = "2da3e936-bcb6-4e97-baf8-92749c7c0e2d";
     const body = {

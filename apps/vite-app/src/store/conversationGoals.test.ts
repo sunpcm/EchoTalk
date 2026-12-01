@@ -140,7 +140,7 @@ describe("G-WIRE conversation slice goal binding", () => {
     });
     store.getState().setSelectedScenario(selected);
 
-    const pending = store.getState().startSession("scenario");
+    const pending = store.getState().startSession("scenario", undefined, "advanced");
     selected.goal_binding!.material_id = "mat_changed_before_await";
     selected.goal_binding!.material_version = 99;
     store.getState().setSelectedScenario(
@@ -156,6 +156,8 @@ describe("G-WIRE conversation slice goal binding", () => {
       "scenario",
       undefined,
       {
+        scenarioName: "Business greeting",
+        speakingDifficulty: "advanced",
         goalBinding: {
           material_id: "mat_biz_greet_b1",
           material_version: 1,
@@ -173,9 +175,21 @@ describe("G-WIRE conversation slice goal binding", () => {
       }),
     );
 
-    await store.getState().startSession("free_talk");
+    await store.getState().startSession("free_talk", undefined, "advanced");
 
     expect(vi.mocked(api.createSession).mock.calls[0]).toEqual(["free_talk", undefined]);
+  });
+
+  it("passes the chosen level and scenario even without a goal binding", async () => {
+    const store = createTestStore();
+    store.getState().setSelectedScenario(makeScenario("th_minimal_pairs"));
+
+    await store.getState().startSession("scenario", undefined, "intermediate");
+
+    expect(api.createSession).toHaveBeenCalledWith("scenario", undefined, {
+      scenarioName: "th_minimal_pairs",
+      speakingDifficulty: "intermediate",
+    });
   });
 
   it("legacy scenario without goal_binding keeps the original two-argument contract", async () => {

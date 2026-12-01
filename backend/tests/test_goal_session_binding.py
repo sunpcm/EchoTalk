@@ -32,7 +32,7 @@ from database import get_db
 from dependencies import get_current_user
 from main import app
 from models.scenario_goals import GoalCatalogVersion, SessionGoalSnapshot
-from models.session import Session
+from models.session import Session, SessionContext
 from models.user import User
 from schemas.scenario_goals import GoalDefinition
 from schemas.session import SessionCreate
@@ -314,6 +314,11 @@ class WireHarness:
                     .all()
                 )
                 if session_ids:
+                    await db.execute(
+                        delete(SessionContext).where(
+                            SessionContext.session_id.in_(session_ids)
+                        )
+                    )
                     await db.execute(
                         delete(SessionGoalSnapshot).where(
                             SessionGoalSnapshot.session_id.in_(session_ids)
@@ -888,3 +893,57 @@ async def test_snapshot_write_failure_rolls_back_session_and_catalog(
     assert response.status_code >= 500
     assert await _session_count(wire_pg, user_id) == 0
     assert await wire_pg.catalog_for("mat_biz_greet_b1", 1) is None
+
+
+@pytest.mark.asyncio
+async def test_speaking_difficulty_coexists_with_goal_binding_and_replays_frozen_prompt(
+    wire_pg: WireHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id = await wire_pg.new_user("speaking-difficulty")
+    material_id = "mat_hotel_checkin_b1"
+    wire_pg.catalog_ids.add(material_id)
+    body = {
+        "mode": "scenario",
+        "goal_binding": _binding(material_id),
+        "scenario_name": "hotel_checkin_roleplay",
+        "speaking_difficulty": "basic",
+    }
+    headers = _test_headers(user_id, uuid.uuid4())
+    async with _client(wire_pg) as client:
+        mismatch = await client.post(
+            "/api/sessions",
+            json={**body, "scenario_name": "restaurant_ordering"},
+            headers=headers,
+        )
+        assert mismatch.status_code == 422
+        original = await client.post("/api/sessions", json=body, headers=headers)
+        assert original.status_code == 200
+        sid = uuid.UUID(original.json()["id"])
+        async with wire_pg.factory() as db:
+            context = await db.scalar(
+                select(SessionContext).where(SessionContext.session_id == sid)
+            )
+            original_prompt = context.custom_prompt
+            assert "[Scenario Speaking Difficulty: basic]" in original_prompt
+            assert "hotel_checkin_roleplay" in original_prompt
+
+        # The old key is resolved before the catalog, even if the name disappears.
+        monkeypatch.setattr("services.scenario_prompt.get_material_catalog", lambda: ())
+        replay = await client.post("/api/sessions", json=body, headers=headers)
+        assert replay.status_code == 200
+        assert replay.json() == original.json()
+        rejected = await client.post(
+            "/api/sessions",
+            json=body,
+            headers=_test_headers(user_id, uuid.uuid4()),
+        )
+        assert rejected.status_code == 422
+
+    assert await _session_count(wire_pg, user_id) == 1
+    snapshot = await wire_pg.snapshot_for(sid)
+    assert snapshot.material_id == material_id
+    async with wire_pg.factory() as db:
+        context = await db.scalar(
+            select(SessionContext).where(SessionContext.session_id == sid)
+        )
+        assert context.custom_prompt == original_prompt

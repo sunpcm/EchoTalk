@@ -14,6 +14,7 @@ import {
   isValidUuid,
 } from "@/lib/api";
 import type { CurriculumRecommendation, DocContext } from "@/lib/api";
+import type { SpeakingDifficulty } from "@/lib/speakingDifficulty";
 import {
   getAuthSnapshot,
   getAuthRevision,
@@ -126,7 +127,11 @@ export interface ConversationSlice {
   failConnection: (forSessionId?: string, forGen?: number) => void;
 
   /** 开始新会话：能力检查 -> 创建 session -> 获取 token -> 进入连接编排 */
-  startSession: (mode: string, docContext?: DocContext) => Promise<void>;
+  startSession: (
+    mode: string,
+    docContext?: DocContext,
+    speakingDifficulty?: SpeakingDifficulty,
+  ) => Promise<void>;
   /** 恢复已有会话：独立校验 -> 能力检查 -> 会话详情 -> 健康检查 -> 获取令牌 */
   resumeSession: (
     sessionId: string,
@@ -430,9 +435,9 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       }));
     },
 
-    startSession: async (mode, docContext) => {
+    startSession: async (mode, docContext, speakingDifficulty) => {
       if (get().recheckingReadiness) get().reset();
-      await runStartup(mode, docContext);
+      await runStartup(mode, docContext, false, speakingDifficulty);
     },
     recheckReadiness: async () => {
       if (!get().readinessIssue || get().recheckingReadiness) return;

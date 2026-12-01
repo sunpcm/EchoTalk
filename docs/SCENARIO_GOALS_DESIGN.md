@@ -248,9 +248,9 @@ Provider、不新增录音。证据默认引用 transcript/assessment/job 的 ID
 `CatalogMaterial` 元数据。G-WIRE 后由主控独立 APPROVED 并发布为 2d6a916；历史数字见
 PROJECT_STATUS。
 
-- **旧请求兼容**：`POST /sessions` 不带目标时，请求语义和既有 `Idempotency-Key` fingerprint
+- **旧请求兼容**：`POST /sessions` 不带目标和口语难度新字段时，请求语义和既有 `Idempotency-Key` fingerprint
   字节保持不变。旧客户端不得因目标能力上线而改变重放或错误行为。
-- **绑定输入最小化**：新可选输入仅为 `goal_binding={material_id, material_version}`。服务端用
+- **绑定输入最小化**：目标绑定输入仅为 `goal_binding={material_id, material_version}`。服务端用
   当前目录校验该引用，并在创建 Session 的同一事务写入不可变目录记录和 snapshot；拒绝客户端
   传入 `goals`、判定结果或其他可伪造判定输入。
 - **目录读取与提交时序**：前端在 await 前冻结 `material_id/material_version`；只有
@@ -268,6 +268,23 @@ PROJECT_STATUS。
   兼容和 scenario-only 提交均已实现；真实 backend 目标定向通过，仅使用主控合成 PostgreSQL 和
   合成目标数据。R1 历史与完整数字见 `PROJECT_STATUS.md`。通过结果不证明真实外部 Provider、IdP、
   LiveKit、媒体或教学效果；用户界面预览/dashboard 行为由后续 G-VIEW 单独验收。
+
+### 10.3.1 场景口语难度与创建契约
+
+- `POST /api/sessions` 中 `mode=scenario` 可选 `speaking_difficulty`，取
+  `basic` / `intermediate` / `advanced`；可选 `scenario_name` 为目录原始场景名（不是展示译名）。
+  未知枚举、非场景模式的非空新字段、未知场景或与 `goal_binding` 不一致的场景均拒绝（422）。
+- 仅传场景名时视为 basic；仅传难度时以 goal binding 所属场景为准（若无 binding 则为通用场景）。
+  两个字段均未传或均为 null 时保留旧会话行为（包括仅传 goal binding 的旧客户端），原指纹不变。
+- 指纹纳入有效难度及非空场景名；同场景名省略难度等价于显式 basic。同 key 不同难度或场景返回
+  409，同参数重放不重新读取目录或覆盖原上下文。
+- 服务端以受控本地目录及枚举构造角色指令，和 Session/goal snapshot 同事务持久化到
+  `SessionContext.custom_prompt`，不信任客户端自由文本指令。服务端写入专用 context content type，
+  且没有文档正文；Agent 起始及情绪模式更新依据该受控上下文标记复用指令，不叠加默认句数、
+  复杂度与追问规则。旧场景和文档仍使用原通用指令；重连重新加载原会话上下文。basic 以常用词、短句、一次一问、选项或半句支持；
+  intermediate 以日常表达、开放问题及单项追问；advanced 引入意外约束、比较和说明理由。
+  情绪支持在所选难度内调整，不改变所选难度。课程 CEFR 仍只说明材料本身，不控制口语档位。
+  此契约约束模型第一条生成的回复及后续回复，不改变旧会话的启动方式或承诺特定 TTS 语速。
 
 ### 10.4 判定生命周期与终态
 

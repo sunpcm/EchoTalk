@@ -1947,6 +1947,35 @@
           "mode": {
             "title": "Mode",
             "type": "string"
+          },
+          "scenario_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact scenario name from the teaching-material catalog.",
+            "title": "Scenario Name"
+          },
+          "speaking_difficulty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "basic",
+                  "intermediate",
+                  "advanced"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Scenario speaking level, independent of material CEFR.",
+            "title": "Speaking Difficulty"
           }
         },
         "required": [

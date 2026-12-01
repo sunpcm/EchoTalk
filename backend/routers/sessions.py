@@ -51,6 +51,7 @@ from schemas.session import (
     SessionTokenResponse,
     WeeklyProgressResponse,
 )
+from services.agent_prompt import SCENARIO_PROMPT_CONTENT_TYPE
 from services.analysis_jobs import (
     STALE_AFTER,
     InvalidAnalysisTransition,
@@ -67,6 +68,10 @@ from services.call_leases import (
     verify_call_lease_for_token_or_dispatch,
 )
 from services.goal_evaluation import create_goal_run
+from services.scenario_prompt import (
+    ScenarioPromptValidationError,
+    build_scenario_prompt,
+)
 from services.session_admission import (
     get_active_session_or_raise,
     verify_session_admission,
@@ -141,6 +146,32 @@ async def _persist_bound_session_goal(
     )
 
 
+def _request_session_context(
+    body: SessionCreate,
+    mode: SessionMode,
+    binding: ResolvedGoalBinding | None,
+    session_id: uuid.UUID,
+) -> SessionContext | None:
+    if mode == SessionMode.doc_chat and body.doc_context:
+        return SessionContext(
+            session_id=session_id,
+            custom_prompt=body.doc_context.prompt,
+            document_content=body.doc_context.raw_text,
+            content_type=body.doc_context.content_type,
+        )
+    try:
+        scenario_prompt = build_scenario_prompt(body, binding)
+    except ScenarioPromptValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if scenario_prompt is not None:
+        return SessionContext(
+            session_id=session_id,
+            custom_prompt=scenario_prompt,
+            content_type=SCENARIO_PROMPT_CONTENT_TYPE,
+        )
+    return None
+
+
 @router.post("/sessions", response_model=SessionResponse)
 async def create_session(
     body: SessionCreate,
@@ -177,13 +208,15 @@ async def create_session(
     # 1. 未提供 Idempotency-Key：保持原有每次新建行为
     if parsed_key is None:
         goal_binding = _resolve_requested_goal_binding(body)
+        session_id = uuid.uuid4()
+        ctx = _request_session_context(body, mode, goal_binding, session_id)
         await _lock_user_for_bound_session(
             db,
             user_id=current_user.id,
             binding=goal_binding,
         )
         session = Session(
-            id=uuid.uuid4(),
+            id=session_id,
             user_id=current_user.id,
             mode=mode,
             status=SessionStatus.active,
@@ -194,13 +227,7 @@ async def create_session(
         db.add(session)
         await db.flush()
 
-        if mode == SessionMode.doc_chat and body.doc_context:
-            ctx = SessionContext(
-                session_id=session.id,
-                custom_prompt=body.doc_context.prompt,
-                document_content=body.doc_context.raw_text,
-                content_type=body.doc_context.content_type,
-            )
+        if ctx is not None:
             db.add(ctx)
             await db.flush()
 
@@ -235,6 +262,8 @@ async def create_session(
         return existing
 
     goal_binding = _resolve_requested_goal_binding(body)
+    session_id = uuid.uuid4()
+    ctx = _request_session_context(body, mode, goal_binding, session_id)
     await _lock_user_for_bound_session(
         db,
         user_id=current_user.id,
@@ -245,7 +274,7 @@ async def create_session(
     try:
         async with db.begin_nested():
             session = Session(
-                id=uuid.uuid4(),
+                id=session_id,
                 user_id=current_user.id,
                 mode=mode,
                 status=SessionStatus.active,
@@ -256,13 +285,7 @@ async def create_session(
             db.add(session)
             await db.flush()
 
-            if mode == SessionMode.doc_chat and body.doc_context:
-                ctx = SessionContext(
-                    session_id=session.id,
-                    custom_prompt=body.doc_context.prompt,
-                    document_content=body.doc_context.raw_text,
-                    content_type=body.doc_context.content_type,
-                )
+            if ctx is not None:
                 db.add(ctx)
                 await db.flush()
 

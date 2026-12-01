@@ -437,3 +437,133 @@ async def test_orchestrator_close_sink_uses_is_failure_notification_task_boundar
     assert res2 is True
     assert mock_sink.query_count == 2
     assert mock_sink.close_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["basic", "intermediate", "advanced", "legacy", "doc", "doc_spoof"]
+)
+async def test_scenario_agent_starts_and_reconnects_with_same_level_through_emotion(
+    kind,
+):
+    from livekit_agent.agent import EchoTalkAgent
+    from models.session import SessionContext
+    from schemas.session import SessionCreate
+    from services.agent_prompt import SCENARIO_PROMPT_CONTENT_TYPE, build_dynamic_prompt
+    from services.emotion_analyzer import EmotionState
+    from services.scenario_prompt import build_scenario_prompt
+
+    sid = uuid.uuid4()
+    is_tiered = kind in {"basic", "intermediate", "advanced"}
+    if is_tiered:
+        persisted_prompt = build_scenario_prompt(
+            SessionCreate(
+                mode="scenario",
+                scenario_name="restaurant_ordering",
+                speaking_difficulty=kind,
+            )
+        )
+        context = SessionContext(
+            session_id=sid,
+            custom_prompt=persisted_prompt,
+            content_type=SCENARIO_PROMPT_CONTENT_TYPE,
+        )
+    elif kind == "legacy":
+        persisted_prompt = None
+        context = None
+    else:
+        persisted_prompt = "[Scenario Speaking Difficulty: basic] User document prompt."
+        context = SessionContext(
+            session_id=sid,
+            custom_prompt=persisted_prompt,
+            document_content="A user document",
+            content_type=(
+                SCENARIO_PROMPT_CONTENT_TYPE if kind == "doc_spoof" else "text/markdown"
+            ),
+        )
+
+    def assert_instructions(instructions, anxiety):
+        if is_tiered:
+            assert persisted_prompt in instructions
+            assert "first spoken reply" in instructions
+            assert "2-4 sentences" not in instructions
+            assert "Adjust language complexity" not in instructions
+            assert (
+                "Ask follow-up questions to keep the conversation going"
+                not in instructions
+            )
+            assert "You may introduce moderate challenges" not in instructions
+            assert "Use simpler vocabulary and shorter sentences" not in instructions
+            if kind == "basic":
+                assert "one or two short sentences" in instructions
+                assert "only one simple question" in instructions
+        else:
+            assert instructions == build_dynamic_prompt(
+                anxiety,
+                custom_prompt=persisted_prompt,
+                document_content=context.document_content if context else None,
+            )
+            assert "2-4 sentences" in instructions
+            assert "Adjust language complexity" in instructions
+            assert (
+                "Ask follow-up questions to keep the conversation going" in instructions
+            )
+            if anxiety > 0.6:
+                assert "Use simpler vocabulary and shorter sentences" in instructions
+            else:
+                assert "You may introduce moderate challenges" in instructions
+            if kind.startswith("doc"):
+                assert "A user document" in instructions
+
+    with (
+        patch(
+            "livekit_agent.agent._fetch_user_settings",
+            AsyncMock(return_value=MagicMock(is_custom_mode=False)),
+        ),
+        patch(
+            "livekit_agent.agent._fetch_session_context",
+            AsyncMock(return_value=context),
+        ) as fetch_context,
+        patch(
+            "livekit_agent.agent.ProviderRegistry.from_system_defaults", return_value={}
+        ),
+        patch("livekit_agent.agent.AgentSession") as session_cls,
+    ):
+        session = session_cls.return_value
+        session.on = MagicMock()
+        session.start = AsyncMock()
+        # Two separate job starts for the same persisted session.
+        for _ in range(2):
+            ctx = _create_mock_job_context(room_name=str(sid))
+            await entrypoint(ctx)
+            agent = session.start.await_args.args[0]
+            assert isinstance(agent, EchoTalkAgent)
+            assert_instructions(agent.instructions, 0.0)
+            assert "Use normal teaching mode" in agent.instructions
+
+            update = AsyncMock()
+            with (
+                patch.object(agent, "update_instructions", update),
+                patch.object(
+                    agent._emotion_analyzer,
+                    "record_utterance",
+                    side_effect=[
+                        EmotionState(anxiety_level=0.9),
+                        EmotionState(anxiety_level=0.1),
+                    ],
+                ),
+            ):
+                for anxiety, expected in (
+                    (0.9, "ENCOURAGEMENT MODE"),
+                    (0.1, "normal teaching mode"),
+                ):
+                    # No ID -> no transcript write or external dependency.
+                    message = llm.ChatMessage(role="user", content=["Hello"])
+                    message.id = None
+                    await agent.on_user_turn_completed(MagicMock(), message)
+                    instructions = update.await_args.args[0]
+                    assert_instructions(instructions, anxiety)
+                    assert expected in instructions
+                assert update.await_count == 2
+            assert await ctx.shutdown_callbacks[0]() is True
+        assert fetch_context.await_count == 2

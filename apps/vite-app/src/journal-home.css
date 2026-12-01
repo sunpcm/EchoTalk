@@ -307,6 +307,51 @@
   overflow-wrap: anywhere;
 }
 
+.journal-speaking-difficulty {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 1rem;
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+  font-size: 0.875rem;
+}
+
+.journal-speaking-difficulty select {
+  /* WebKit native select appearance can ignore min-height. */
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem 2.25em 0.5rem 0.5rem;
+  border: 1px solid var(--control-border);
+  border-radius: 2px;
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position:
+    right 1em center,
+    right 0.65em center;
+  background-size: 0.35em 0.35em;
+  background-repeat: no-repeat;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+}
+
+.journal-speaking-difficulty select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.journal-speaking-difficulty__hint {
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
 .journal-scenario-card__cta {
   margin-top: 1rem;
 }

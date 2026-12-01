@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from datetime import date as CalendarDate
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -38,6 +38,9 @@ class GoalBindingRef(BaseModel):
     material_version: int = Field(gt=0)
 
 
+SpeakingDifficulty = Literal["basic", "intermediate", "advanced"]
+
+
 class SessionCreate(BaseModel):
     """创建会话请求体。
 
@@ -48,6 +51,14 @@ class SessionCreate(BaseModel):
     mode: str
     doc_context: DocContext | None = None  # 仅 mode=doc_chat 时必填
     goal_binding: GoalBindingRef | None = None
+    speaking_difficulty: SpeakingDifficulty | None = Field(
+        default=None,
+        description="Scenario speaking level, independent of material CEFR.",
+    )
+    scenario_name: str | None = Field(
+        default=None,
+        description="Exact scenario name from the teaching-material catalog.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -57,7 +68,13 @@ class SessionCreate(BaseModel):
         if value.get("goal_binding") is None:
             return value
 
-        expected = {"mode", "doc_context", "goal_binding"}
+        expected = {
+            "mode",
+            "doc_context",
+            "goal_binding",
+            "speaking_difficulty",
+            "scenario_name",
+        }
         unexpected = sorted(str(key) for key in set(value).difference(expected))
         if unexpected:
             raise ValueError(
@@ -66,6 +83,23 @@ class SessionCreate(BaseModel):
         if value.get("mode") != "scenario":
             raise ValueError("goal_binding is only valid for mode=scenario")
         return value
+
+    @model_validator(mode="after")
+    def _validate_scenario_options(self) -> "SessionCreate":
+        if self.mode != "scenario" and (
+            self.speaking_difficulty is not None or self.scenario_name is not None
+        ):
+            raise ValueError(
+                "speaking_difficulty and scenario_name require mode=scenario"
+            )
+        return self
+
+    @property
+    def effective_speaking_difficulty(self) -> SpeakingDifficulty | None:
+        # Keep requests from older clients (neither field) unchanged.
+        if self.speaking_difficulty is None and self.scenario_name is not None:
+            return "basic"
+        return self.speaking_difficulty
 
 
 class TranscriptResponse(BaseModel):
