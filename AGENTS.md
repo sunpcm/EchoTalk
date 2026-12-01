@@ -31,6 +31,17 @@ History follows Conventional Commit-style subjects such as `feat: ...`, `fix: ..
 
 Never commit `.env`, credentials, provider API keys, or user data. Use local environment overrides, preserve explicit dev/OIDC isolation and fail-closed authentication unless the task explicitly changes authentication, and review Alembic migrations before applying them outside development.
 
+## 本地 worktree 与分支的保留条件
+
+清理前用 `git worktree list --verbose` 查看工作树及锁定原因，用 `git config --local --get-regexp '^branch\..*\.description$'` 查看分支备注。锁和备注仅在本机生效。2026-12-01 清理时保留了以下项目。
+
+- `.review/worktrees/cp00` 是常驻验收环境。[评审手册 §2](./docs/agent-review-loop.md) 要求原 `backend/.venv` 和 `.review/rf07-venv` 只读且禁止删除。只有在用户明确解除这项保护、替代环境通过专用数据库和验收脚本验证、固定路径引用已迁移且原始基线已保全后，才可解锁清理。
+- `.review/worktrees/real-acceptance-20261123` 和分支 `codex/real-acceptance-20261123` 供设备和 Web 验收使用。两条验收链都已迁移并验证或已退役，且没有进程或启动配置引用旧路径后，可解锁清理。
+- 主工作目录当前检出 `codex/roadmap-overnight-20261112`，其中有未跟踪的 `docs/triage/ISSUE_TRIAGE_2026-11-05.md`。草稿归档或提交并核对内容、主目录安全切换分支后，可删除旧分支，保留主工作目录。
+- 本地 `main@e5aabb4` 有 7 个远端主线没有的历史提交。同步前用 `git log --left-right --oneline main...origin/main` 复核差异，保留可恢复副本，并取得对齐本地 `main` 的明确确认。
+
+每次验收环境迁移、退役或分支合并收尾时，复核受影响的条目。在已授权的清理范围内，条件满足就于本轮检查未提交及忽略文件，保全仍需保留的资料，再解锁并移除对应的关联工作树、清理已集成的任务分支，更新本节和本机备注。条件未满足时保留锁和具体原因。
+
 ## Agent 协作规范（评审 / 实施分离）
 
 始终使用中文回答。由本地 `.review/prompts/` 驱动的任务遵守
