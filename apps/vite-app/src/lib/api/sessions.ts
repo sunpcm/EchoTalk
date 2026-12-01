@@ -14,6 +14,7 @@ import {
   type CallLeaseOwner,
 } from "./callLease";
 import type { SessionGoalBindingInput } from "./goals";
+import type { SpeakingDifficulty } from "../speakingDifficulty";
 
 /** 转录记录类型 */
 export type Transcript = Omit<
@@ -70,14 +71,18 @@ export type DocContext = ApiSchemas["DocContext"];
 /** 创建会话请求体 */
 export type CreateSessionBody = Omit<
   ApiSchemas["SessionCreate"],
-  "doc_context" | "goal_binding"
+  "doc_context" | "goal_binding" | "speaking_difficulty" | "scenario_name"
 > & {
   doc_context?: DocContext;
   goal_binding?: SessionGoalBindingInput;
+  speaking_difficulty?: SpeakingDifficulty;
+  scenario_name?: string;
 };
 
 export interface CreateSessionOptions extends ApiRequestOptions {
   readonly goalBinding?: SessionGoalBindingInput;
+  readonly speakingDifficulty?: SpeakingDifficulty;
+  readonly scenarioName?: string;
 }
 
 /** 创建会话 */
@@ -95,6 +100,10 @@ export function createSession(
       material_id: options.goalBinding.material_id,
       material_version: options.goalBinding.material_version,
     };
+  }
+  if (mode === "scenario") {
+    if (options?.speakingDifficulty) body.speaking_difficulty = options.speakingDifficulty;
+    if (options?.scenarioName) body.scenario_name = options.scenarioName;
   }
   return request<Session>("/sessions", {
     method: "POST",

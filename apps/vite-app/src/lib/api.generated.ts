@@ -1379,6 +1379,16 @@ export interface components {
       goal_binding?: components["schemas"]["GoalBindingRef"] | null;
       /** Mode */
       mode: string;
+      /**
+       * Scenario Name
+       * @description Exact scenario name from the teaching-material catalog.
+       */
+      scenario_name?: string | null;
+      /**
+       * Speaking Difficulty
+       * @description Scenario speaking level, independent of material CEFR.
+       */
+      speaking_difficulty?: ("basic" | "intermediate" | "advanced") | null;
     };
     /**
      * SessionExport

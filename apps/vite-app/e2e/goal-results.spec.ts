@@ -300,7 +300,7 @@ async function assertNoHorizontalOverflow(page: Page) {
 
 test.describe("G-VIEW recommendation goal preview in real Chromium/WebKit", () => {
   for (const viewport of viewports) {
-    test(`shows six passive pilot goals and adds no keyboard stop (${viewport.name})`, async ({
+    test(`shows six passive pilot goals and keyboard access to the next scenario level (${viewport.name})`, async ({
       page,
       browserName,
     }, testInfo) => {
@@ -325,7 +325,7 @@ test.describe("G-VIEW recommendation goal preview in real Chromium/WebKit", () =
         page
           .getByRole("heading", { name: "Hotel Checkin Roleplay" })
           .locator("xpath=ancestor::article[1]")
-          .getByRole("button"),
+          .getByRole("combobox"),
       ).toBeFocused();
 
       await assertNoHorizontalOverflow(page);
@@ -340,7 +340,9 @@ test.describe("G-VIEW recommendation goal preview in real Chromium/WebKit", () =
   }
 });
 
-test("practice button still posts only the frozen material binding", async ({ page }) => {
+test("practice button posts the frozen material binding with the default speaking level", async ({
+  page,
+}) => {
   await routePilotRecommendations(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "AI 英语口语练习" })).toBeVisible();
@@ -359,6 +361,8 @@ test("practice button still posts only the frozen material binding", async ({ pa
 
   expect(request.postDataJSON()).toEqual({
     mode: "scenario",
+    speaking_difficulty: "basic",
+    scenario_name: "business_meeting_greetings",
     goal_binding: {
       material_id: "mat_biz_greet_b1",
       material_version: 1,

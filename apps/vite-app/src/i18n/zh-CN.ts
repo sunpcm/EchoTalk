@@ -160,7 +160,18 @@ export const zhCN = {
   dashboard: {
     brand: "EchoTalk",
     recommendTitle: "今日专属推荐",
-    difficulty: "难度",
+    difficulty: "课程材料难度",
+    speakingDifficulty: "口语难度",
+    speakingDifficultyLevels: {
+      basic: "基础（高中）",
+      intermediate: "进阶（四级）",
+      advanced: "挑战（六级）",
+    },
+    speakingDifficultyHints: {
+      basic: "常用词、短句，一次一问，适时提供回答提示。",
+      intermediate: "日常表达、开放式问题及单项追问。",
+      advanced: "增加变化和限制，练习比较与说明理由。",
+    },
     focusSkills: "重点技能",
     goalPreview: "本课目标",
     scenarioTitles: {

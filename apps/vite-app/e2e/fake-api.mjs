@@ -493,7 +493,14 @@ function validateSessionGoalBinding(body) {
     return null;
   }
   const topLevelKeys = Object.keys(body);
-  if (topLevelKeys.some((key) => !["mode", "doc_context", "goal_binding"].includes(key))) {
+  if (
+    topLevelKeys.some(
+      (key) =>
+        !["mode", "doc_context", "goal_binding", "speaking_difficulty", "scenario_name"].includes(
+          key,
+        ),
+    )
+  ) {
     return { error: "goal_binding requests reject extra top-level fields" };
   }
   if (body.mode !== "scenario") {
@@ -520,6 +527,43 @@ function validateSessionGoalBinding(body) {
   return {
     material_id: binding.material_id,
     material_version: binding.material_version,
+  };
+}
+
+const CATALOG_SCENARIOS = {
+  business_meeting_greetings: "mat_biz_greet_b1",
+  past_perfect_explanation: null,
+  th_minimal_pairs: null,
+  hotel_checkin_roleplay: "mat_hotel_checkin_b1",
+  subject_verb_agreement_drill: null,
+  restaurant_ordering: "mat_restaurant_b1",
+  advanced_articles: null,
+  business_presentation: null,
+  vowel_contrast_drill: null,
+  job_interview_simulation: null,
+};
+
+function validateScenarioOptions(body, goalBinding) {
+  const level = body.speaking_difficulty;
+  const name = body.scenario_name;
+  if (level == null && name == null) return null;
+  if (body.mode !== "scenario") {
+    return { error: "Scenario options require mode=scenario" };
+  }
+  if (level != null && !["basic", "intermediate", "advanced"].includes(level)) {
+    return { error: "Invalid speaking_difficulty" };
+  }
+  if (
+    name != null &&
+    (typeof name !== "string" ||
+      !Object.hasOwn(CATALOG_SCENARIOS, name) ||
+      (goalBinding && CATALOG_SCENARIOS[name] !== goalBinding.material_id))
+  ) {
+    return { error: "Invalid scenario_name or inconsistent goal_binding" };
+  }
+  return {
+    speaking_difficulty: level ?? "basic",
+    ...(name != null ? { scenario_name: name } : {}),
   };
 }
 
@@ -1041,10 +1085,17 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    const scenarioOptions = validateScenarioOptions(body, goalBinding);
+    if (scenarioOptions?.error) {
+      sendJson(response, 422, { detail: scenarioOptions.error });
+      return;
+    }
+
     const idempotencyKey = request.headers["idempotency-key"];
     const fingerprint = JSON.stringify({
       mode: body.mode,
       goal_binding: goalBinding,
+      ...scenarioOptions,
     });
     if (typeof idempotencyKey === "string" && sessionIdempotency.has(idempotencyKey)) {
       const existingRequest = sessionIdempotency.get(idempotencyKey);

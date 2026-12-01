@@ -3,10 +3,25 @@
  * 挂载时请求 GET /api/curriculum/next，渲染 1-3 个推荐场景卡片。
  */
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { getRecommendedCurriculum } from "@/lib/api";
 import type { CurriculumRecommendation, CurriculumNextResponse } from "@/lib/api";
 import { useConversationStore } from "@/store/conversation";
+import { getAuthSnapshot, getPrincipalKey, subscribeAuthSnapshot } from "@/lib/auth";
+import {
+  SPEAKING_DIFFICULTIES,
+  isSpeakingDifficulty,
+  readSpeakingDifficulty,
+  writeSpeakingDifficulty,
+  type SpeakingDifficulty,
+} from "@/lib/speakingDifficulty";
 import { zhCN } from "@/i18n/zh-CN";
 import { resolveSkillLabel } from "@/i18n/skillLabels";
 import { SectionState } from "@/components/shared/SectionState";
@@ -39,57 +54,94 @@ const cefrColorMap: Record<string, string> = {
   C2: "bg-accent-soft-bg text-accent-soft-text",
 };
 
+interface DifficultySelection {
+  difficulty: SpeakingDifficulty;
+  onDifficultyChange: (difficulty: SpeakingDifficulty) => void;
+}
+
+function getDifficultyPrincipalKey() {
+  const snapshot = getAuthSnapshot();
+  return snapshot.state === "authenticated" ? getPrincipalKey(snapshot.principal) : null;
+}
+
 function EnterScenarioButton({
   scenario,
   isChecking,
   onEnter,
+  difficulty,
+  onDifficultyChange,
   className = "",
 }: {
   scenario: CurriculumRecommendation;
   isChecking?: boolean;
   onEnter: (scenario: CurriculumRecommendation) => void;
   className?: string;
-}) {
+} & DifficultySelection) {
   const { englishTitle } = getScenarioLabels(scenario.scenario_name);
+  const hintId = useId();
 
   return (
-    <button
-      type="button"
-      onClick={() => onEnter(scenario)}
-      disabled={isChecking}
-      aria-busy={isChecking ? true : undefined}
-      aria-label={`${t.enterPractice}：${englishTitle}`}
-      className={`journal-practice-cta btn-primary focus-visible:ring-accent inline-flex min-h-[44px] items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 ${className}`}
-    >
-      {isChecking ? (
-        <>
-          <svg
-            aria-hidden="true"
-            className="mr-2 h-4 w-4 animate-spin"
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-          >
-            <circle
-              className="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              strokeWidth="4"
-            ></circle>
-            <path
-              className="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-            ></path>
-          </svg>
-          {t.checkingService}
-        </>
-      ) : (
-        t.enterPractice
-      )}
-    </button>
+    <>
+      <label className="journal-speaking-difficulty">
+        <span>{t.speakingDifficulty}</span>
+        <select
+          aria-label={`${t.speakingDifficulty}：${englishTitle}`}
+          aria-describedby={hintId}
+          value={difficulty}
+          disabled={isChecking}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            if (isSpeakingDifficulty(value)) onDifficultyChange(value);
+          }}
+        >
+          {SPEAKING_DIFFICULTIES.map((level) => (
+            <option key={level} value={level}>
+              {t.speakingDifficultyLevels[level]}
+            </option>
+          ))}
+        </select>
+        <span id={hintId} className="journal-speaking-difficulty__hint">
+          {t.speakingDifficultyHints[difficulty]}
+        </span>
+      </label>
+      <button
+        type="button"
+        onClick={() => onEnter(scenario)}
+        disabled={isChecking}
+        aria-busy={isChecking ? true : undefined}
+        aria-label={`${t.enterPractice}：${englishTitle}`}
+        className={`journal-practice-cta btn-primary focus-visible:ring-accent inline-flex min-h-[44px] items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 ${className}`}
+      >
+        {isChecking ? (
+          <>
+            <svg
+              aria-hidden="true"
+              className="mr-2 h-4 w-4 animate-spin"
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+            >
+              <circle
+                className="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                strokeWidth="4"
+              ></circle>
+              <path
+                className="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+              ></path>
+            </svg>
+            {t.checkingService}
+          </>
+        ) : (
+          t.enterPractice
+        )}
+      </button>
+    </>
   );
 }
 
@@ -97,11 +149,12 @@ function ScenarioCard({
   scenario,
   isChecking,
   onEnter,
+  ...difficultySelection
 }: {
   scenario: CurriculumRecommendation;
   isChecking?: boolean;
   onEnter: (scenario: CurriculumRecommendation) => void;
-}) {
+} & DifficultySelection) {
   const cefrColor = cefrColorMap[scenario.difficulty_cefr] ?? "bg-surface-alt text-text-muted";
   const goals = scenario.goal_binding?.goals ?? [];
   const { displayTitle, englishTitle, hasLocalizedTitle } = getScenarioLabels(
@@ -161,6 +214,7 @@ function ScenarioCard({
         scenario={scenario}
         isChecking={isChecking}
         onEnter={onEnter}
+        {...difficultySelection}
         className="journal-scenario-card__cta"
       />
     </article>
@@ -171,11 +225,12 @@ function HeroScenario({
   scenario,
   isChecking,
   onEnter,
+  ...difficultySelection
 }: {
   scenario: CurriculumRecommendation;
   isChecking?: boolean;
   onEnter: (scenario: CurriculumRecommendation) => void;
-}) {
+} & DifficultySelection) {
   const cefrColor = cefrColorMap[scenario.difficulty_cefr] ?? "bg-surface-alt text-text-muted";
   const goals = scenario.goal_binding?.goals ?? [];
   const isRestaurant = scenario.scenario_name === "restaurant_ordering";
@@ -245,6 +300,7 @@ function HeroScenario({
           scenario={scenario}
           isChecking={isChecking}
           onEnter={onEnter}
+          {...difficultySelection}
           className="journal-hero__cta"
         />
       </div>
@@ -256,6 +312,18 @@ function HeroScenario({
 }
 
 export function RecommendedScenarios() {
+  const principalKey = useSyncExternalStore(subscribeAuthSnapshot, getDifficultyPrincipalKey);
+  return <ScopedRecommendations key={principalKey ?? "device"} principalKey={principalKey} />;
+}
+
+function ScopedRecommendations({ principalKey }: { principalKey: string | null }) {
+  const [difficulty, setDifficulty] = useState(() => readSpeakingDifficulty(principalKey));
+  const onDifficultyChange = (value: SpeakingDifficulty) => {
+    if (getDifficultyPrincipalKey() !== principalKey) return;
+    writeSpeakingDifficulty(principalKey, value);
+    setDifficulty(value);
+  };
+  const difficultySelection = { difficulty, onDifficultyChange };
   const [data, setData] = useState<CurriculumNextResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -294,8 +362,9 @@ export function RecommendedScenarios() {
   }, [loadRecommendations]);
 
   const handleEnter = (scenario: CurriculumRecommendation) => {
+    if (getDifficultyPrincipalKey() !== principalKey) return;
     setSelectedScenario(scenario);
-    void startSession("scenario");
+    void startSession("scenario", undefined, difficulty);
   };
 
   if (loading) {
@@ -327,7 +396,12 @@ export function RecommendedScenarios() {
       <h2 id={recommendationTitleId} className="journal-visually-hidden">
         {t.recommendTitle}
       </h2>
-      <HeroScenario scenario={hero} isChecking={isChecking} onEnter={handleEnter} />
+      <HeroScenario
+        scenario={hero}
+        isChecking={isChecking}
+        onEnter={handleEnter}
+        {...difficultySelection}
+      />
       {remaining.length > 0 && (
         <div className="journal-recommendations__alternatives">
           {remaining.map((rec) => (
@@ -336,6 +410,7 @@ export function RecommendedScenarios() {
               scenario={rec}
               isChecking={isChecking}
               onEnter={handleEnter}
+              {...difficultySelection}
             />
           ))}
         </div>

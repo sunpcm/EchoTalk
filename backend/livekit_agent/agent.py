@@ -40,7 +40,10 @@ from livekit_agent.transcript_events import derive_transcript_event_id
 from livekit_agent.transcript_sink import TranscriptSink
 from models.session import Session, SessionContext
 from models.user import UserSettings
-from services.agent_prompt import build_dynamic_prompt
+from services.agent_prompt import (
+    SCENARIO_PROMPT_CONTENT_TYPE,
+    build_dynamic_prompt,
+)
 from services.emotion_analyzer import EmotionAnalyzer
 
 logger = logging.getLogger("echotalk-agent")
@@ -102,7 +105,7 @@ async def _fetch_user_settings(session_id: str) -> UserSettings | None:
 
 async def _fetch_session_context(session_id: str) -> SessionContext | None:
     """
-    根据 session_id 查询会话文档上下文。
+    根据 session_id 查询持久化会话上下文（scenario 指令或文档）。
 
     参数:
         session_id: 房间名，即 Session 表的 UUID 主键字符串
@@ -188,6 +191,7 @@ class EchoTalkAgent(Agent):
         custom_prompt: str | None = None,
         document_content: str | None = None,
         *,
+        scenario_prompt: bool = False,
         sink: TranscriptSink | None = None,
         **kwargs,
     ):
@@ -195,6 +199,7 @@ class EchoTalkAgent(Agent):
         self._session_id = session_id
         self._custom_prompt = custom_prompt
         self._document_content = document_content
+        self._scenario_prompt = scenario_prompt
         self._emotion_analyzer = EmotionAnalyzer()
         self._current_mode = "normal"  # "normal" | "encouragement"
         self._sink = sink
@@ -234,6 +239,7 @@ class EchoTalkAgent(Agent):
                     emotion.anxiety_level,
                     custom_prompt=self._custom_prompt,
                     document_content=self._document_content,
+                    scenario_prompt=self._scenario_prompt,
                 )
             )
 
@@ -327,10 +333,18 @@ async def entrypoint(ctx: JobContext):
         is_custom = user_settings.is_custom_mode
         orchestrator.set_custom_mode(is_custom)
 
-        # ── 1b. 查询文档上下文 ────────────────────────────────────
+        # ── 1b. 查询会话上下文 ────────────────────────────────────
         session_context = await _fetch_session_context(session_id)
         custom_prompt = session_context.custom_prompt if session_context else None
         document_content = session_context.document_content if session_context else None
+        # Doc contexts always have non-empty document content, even when supplied
+        # with a client-chosen MIME value. Only a server scenario context opts in.
+        scenario_prompt = bool(
+            session_context is not None
+            and session_context.content_type == SCENARIO_PROMPT_CONTENT_TYPE
+            and document_content is None
+            and custom_prompt
+        )
 
         # ── 2. 根据模式构建插件 ────────────────────────────────────
         if is_custom:
@@ -358,12 +372,14 @@ async def entrypoint(ctx: JobContext):
             anxiety_level=0.0,
             custom_prompt=custom_prompt,
             document_content=document_content,
+            scenario_prompt=scenario_prompt,
         )
 
         agent = EchoTalkAgent(
             session_id=session_id,
             custom_prompt=custom_prompt,
             document_content=document_content,
+            scenario_prompt=scenario_prompt,
             instructions=initial_prompt,
             sink=sink,
             **plugins,

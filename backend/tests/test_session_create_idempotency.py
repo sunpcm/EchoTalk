@@ -31,6 +31,7 @@ from models.session import (
 from models.user import User
 from routers.sessions import create_session
 from schemas.session import DocContext, SessionCreate
+from services.agent_prompt import SCENARIO_PROMPT_CONTENT_TYPE
 from services.session_idempotency import (
     compute_session_fingerprint,
     is_idempotency_unique_violation,
@@ -979,3 +980,125 @@ async def test_create_session_unauthenticated_rejected():
             app.dependency_overrides[get_current_user] = saved_user_dep
         if saved_db_dep is not None:
             app.dependency_overrides[get_db] = saved_db_dep
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_key", [False, True])
+@pytest.mark.parametrize("level", ["basic", "intermediate", "advanced"])
+async def test_pg_scenario_creation_persists_server_prompt(pg_env, with_key, level):
+    user = await pg_env.create_test_user()
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if with_key else {}
+    body = {
+        "mode": "scenario",
+        "scenario_name": "job_interview_simulation",
+        "speaking_difficulty": level,
+        "custom_prompt": "UNTRUSTED_PROMPT_CANARY",
+    }
+    async with pg_env.make_client(user.id) as client:
+        response = await client.post("/api/sessions", json=body, headers=headers)
+        assert response.status_code == 200
+        if with_key:
+            replay = await client.post("/api/sessions", json=body, headers=headers)
+            assert replay.json() == response.json()
+            for changed in (
+                {"speaking_difficulty": "advanced" if level == "basic" else "basic"},
+                {"scenario_name": "restaurant_ordering"},
+            ):
+                conflict = await client.post(
+                    "/api/sessions", json={**body, **changed}, headers=headers
+                )
+                assert conflict.status_code == 409
+
+    async with pg_env.session_factory() as db:
+        sid = uuid.UUID(response.json()["id"])
+        context = await db.scalar(
+            select(SessionContext).where(SessionContext.session_id == sid)
+        )
+        assert context is not None
+        assert f"[Scenario Speaking Difficulty: {level}]" in context.custom_prompt
+        assert "job_interview_simulation" in context.custom_prompt
+        assert "Level: C1." not in context.custom_prompt
+        assert "UNTRUSTED_PROMPT_CANARY" not in context.custom_prompt
+        assert context.document_content is None
+        assert context.content_type == SCENARIO_PROMPT_CONTENT_TYPE
+        records = (
+            await db.scalars(select(Session).where(Session.user_id == user.id))
+        ).all()
+        assert len(records) == 1
+
+
+@pytest.mark.asyncio
+async def test_pg_scenario_invalid_and_legacy_requests(pg_env):
+    user = await pg_env.create_test_user()
+    headers = {"Idempotency-Key": str(uuid.uuid4())}
+    async with pg_env.make_client(user.id) as client:
+        for body in (
+            {"mode": "scenario", "scenario_name": "injected instruction"},
+            {"mode": "scenario", "speaking_difficulty": "C1"},
+            {"mode": "free_talk", "speaking_difficulty": "basic"},
+        ):
+            response = await client.post("/api/sessions", json=body, headers=headers)
+            assert response.status_code == 422
+
+        legacy = await client.post(
+            "/api/sessions", json={"mode": "scenario"}, headers=headers
+        )
+        assert legacy.status_code == 200
+        replay = await client.post(
+            "/api/sessions",
+            json={
+                "mode": "scenario",
+                "speaking_difficulty": None,
+                "scenario_name": None,
+            },
+            headers=headers,
+        )
+        assert legacy.json() == replay.json()
+
+    async with pg_env.session_factory() as db:
+        records = (
+            await db.scalars(select(Session).where(Session.user_id == user.id))
+        ).all()
+        assert len(records) == 1
+        assert (
+            await db.scalar(
+                select(SessionContext).where(SessionContext.session_id == records[0].id)
+            )
+            is None
+        )
+
+
+@pytest.mark.asyncio
+async def test_pg_scenario_same_key_concurrent_context_is_single(pg_env):
+    user = await pg_env.create_test_user()
+    headers = {"Idempotency-Key": str(uuid.uuid4())}
+    body = {
+        "mode": "scenario",
+        "scenario_name": "restaurant_ordering",
+        "speaking_difficulty": "intermediate",
+    }
+    tracker = {"conflict_count": 0}
+    async with pg_env.make_client(
+        user.id, barrier=asyncio.Barrier(2), conflict_tracker=tracker
+    ) as client:
+        a, b = await asyncio.wait_for(
+            asyncio.gather(
+                client.post("/api/sessions", json=body, headers=headers),
+                client.post("/api/sessions", json=body, headers=headers),
+            ),
+            timeout=10.0,
+        )
+    assert a.status_code == b.status_code == 200
+    assert a.json() == b.json()
+    assert tracker["conflict_count"] >= 1
+    async with pg_env.session_factory() as db:
+        sid = uuid.UUID(a.json()["id"])
+        contexts = (
+            await db.scalars(
+                select(SessionContext).where(SessionContext.session_id == sid)
+            )
+        ).all()
+        assert len(contexts) == 1
+        assert (
+            "[Scenario Speaking Difficulty: intermediate]" in contexts[0].custom_prompt
+        )
