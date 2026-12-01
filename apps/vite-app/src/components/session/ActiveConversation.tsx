@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   BarVisualizer,
   useConnectionState,
@@ -23,6 +23,17 @@ import "./SessionPracticeJournal.css";
 
 const tConv = zhCN.conversation;
 
+// 与 Tailwind 的 lg: 1024px 同步，CSS 隐藏的推荐面板不发起 RPC。
+const recommendationsMediaQuery = "(min-width: 1024px)";
+function subscribeRecommendationsViewport(notify: () => void) {
+  const query = window.matchMedia?.(recommendationsMediaQuery);
+  query?.addEventListener("change", notify);
+  return () => query?.removeEventListener("change", notify);
+}
+function isWideRecommendationsViewport() {
+  return window.matchMedia?.(recommendationsMediaQuery).matches ?? false;
+}
+
 interface ActiveConversationProps {
   sessionId: string;
   sessionGen: number;
@@ -46,6 +57,11 @@ export function ActiveConversation({
   const isMountedRef = useRef(true);
   const hasConnectedRef = useRef(false);
   const [recommendationsOpen, setRecommendationsOpen] = useState(false);
+  const recommendationsWide = useSyncExternalStore(
+    subscribeRecommendationsViewport,
+    isWideRecommendationsViewport,
+    () => false,
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -197,7 +213,7 @@ export function ActiveConversation({
           id="answer-recommendations-panel"
           className={`mt-2 min-w-0 lg:mt-0 ${recommendationsOpen ? "block" : "hidden lg:block"}`}
         >
-          <AnswerRecommendations />
+          <AnswerRecommendations visible={recommendationsWide || recommendationsOpen} />
         </div>
       </div>
     </div>

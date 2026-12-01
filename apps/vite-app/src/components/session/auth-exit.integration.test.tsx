@@ -168,6 +168,7 @@ vi.mock("@livekit/components-react", () => {
     useRoomContext: () => React.useContext(RoomContext),
     useConnectionState: () => "connected",
     useVoiceAssistant: () => voiceAssistant,
+    useIsSpeaking: () => false,
     useLocalParticipant: () => ({
       localParticipant,
       microphoneTrack: undefined,

@@ -27,36 +27,6 @@ test.beforeEach(async ({ page }) => {
       configurable: true,
     });
   });
-
-  // 仅在 e2e 隔离测试中拦截 @livekit/components-react，明确桩化 useVoiceAssistant，
-  // 不连接真实媒体通道，不创建生产测试注入入口
-  await page.route("**/@livekit_components-react.js*", async (route) => {
-    const response = await route.fetch();
-    let text = await response.text();
-
-    const reactIdent = text.match(/\b(\w+)\.useState\b/)?.[1] || "React";
-    const stubCode = `
-function __stub_useVoiceAssistant() {
-  const [data, setData] = ${reactIdent}.useState(() => window.__echotalkVoiceAssistantData || {
-    agentTranscriptions: [],
-    state: "listening",
-  });
-  ${reactIdent}.useEffect(() => {
-    const onUpdate = (e) => setData(e.detail);
-    window.addEventListener("voice-assistant-update", onUpdate);
-    return () => window.removeEventListener("voice-assistant-update", onUpdate);
-  }, []);
-  return data;
-}
-`;
-    text =
-      text.replace(
-        /\b(\w+)\s+as\s+useVoiceAssistant\b/,
-        "__stub_useVoiceAssistant as useVoiceAssistant",
-      ) + stubCode;
-
-    await route.fulfill({ response, body: text });
-  });
 });
 
 test.describe("回答推荐响应式、四视口、字号缩放与触控几何规范 (A26 / CP-05)", () => {
@@ -250,6 +220,11 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 firstReceivedTime: Date.now(),
               },
             ],
+            hints: [
+              "I think it's because ...",
+              "The main reason is that ...",
+              "Well, in my opinion, it's because ...",
+            ],
             state: "listening",
           },
         }),
@@ -290,6 +265,7 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 final: true,
               },
             ],
+            hints: [],
             state: "thinking",
           },
         }),
@@ -311,6 +287,11 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 text: "What is your name?",
                 final: true,
               },
+            ],
+            hints: [
+              "My name is ... and I'm learning English.",
+              "I'm ... Nice to meet you!",
+              "You can call me ... I'm from China.",
             ],
             state: "listening",
           },
@@ -362,6 +343,7 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 firstReceivedTime: Date.now(),
               },
             ],
+            hints: ["I enjoy reading.", "I like going for walks.", "I enjoy cooking."],
             state: "listening",
           },
         }),
@@ -392,6 +374,7 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 firstReceivedTime: Date.now(),
               },
             ],
+            hints: ["I usually paint.", "I enjoy swimming.", "I like photography."],
             state: "listening",
           },
         }),
@@ -471,6 +454,7 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 firstReceivedTime: Date.now(),
               },
             ],
+            hints: ["I enjoy reading.", "I like going for walks.", "I enjoy cooking."],
             state: "listening",
           },
         }),
@@ -497,6 +481,7 @@ test.describe("回答推荐键盘交互、完整复制与时序隔离 (A26 / CP-
                 firstReceivedTime: Date.now(),
               },
             ],
+            hints: ["I usually paint.", "I enjoy swimming.", "I like photography."],
             state: "listening",
           },
         }),

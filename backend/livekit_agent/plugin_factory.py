@@ -1,6 +1,7 @@
 """双轨制插件工厂：STT / LLM / TTS / VAD 插件的统一构建入口与预检校验。"""
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from livekit.plugins import cartesia, deepgram, silero
@@ -75,6 +76,18 @@ def _validate_api_key(api_key: Any, provider_label: str) -> str:
         )
     register_secret(key)
     return key
+
+
+class SessionPlugins(dict[str, Any]):
+    """Voice plugin mapping plus the same session's lazy isolated LLM constructor.
+
+    Keep kwargs unpacking limited to the four existing voice roles. The factory
+    is not exposed to the client and is never invoked by voice setup.
+    """
+
+    def __init__(self, plugins: dict[str, Any], llm_factory: Callable):
+        super().__init__(plugins)
+        self.hint_llm_factory = llm_factory
 
 
 class PluginFactory:
@@ -202,13 +215,19 @@ class PluginFactory:
             )
         llm_api_key = getattr(runtime_settings, llm_key_field, "")
 
-        return {
-            "stt": cls.create_stt("deepgram", runtime_settings.DEEPGRAM_API_KEY),
-            "llm": cls.create_llm(
-                provider=provider_name,
-                api_key=llm_api_key,
-                model=runtime_settings.DEFAULT_LLM_MODEL,
-            ),
-            "tts": cls.create_tts("cartesia", runtime_settings.CARTESIA_API_KEY),
-            "vad": cls.create_vad(),
-        }
+        model = runtime_settings.DEFAULT_LLM_MODEL
+
+        def llm_factory():
+            return cls.create_llm(
+                provider=provider_name, api_key=llm_api_key, model=model
+            )
+
+        return SessionPlugins(
+            {
+                "stt": cls.create_stt("deepgram", runtime_settings.DEEPGRAM_API_KEY),
+                "llm": llm_factory(),
+                "tts": cls.create_tts("cartesia", runtime_settings.CARTESIA_API_KEY),
+                "vad": cls.create_vad(),
+            },
+            llm_factory,
+        )

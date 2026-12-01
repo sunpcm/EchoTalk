@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "@livekit/components-styles";
 import { ActiveConversation } from "../../src/components/session/ActiveConversation";
@@ -40,6 +40,12 @@ useAppStore.setState(
 );
 
 function FixtureApp() {
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const update = () => refresh((n) => n + 1);
+    window.addEventListener("fixture-livekit-update", update);
+    return () => window.removeEventListener("fixture-livekit-update", update);
+  }, []);
   return (
     <main data-testid="fixture-surface" className="bg-bg min-h-screen p-3 sm:p-4">
       <p

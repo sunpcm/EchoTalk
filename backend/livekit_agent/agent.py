@@ -28,12 +28,14 @@ from livekit.agents import (
 from sqlalchemy import select
 
 from agent_analysis_contract import KnownAgentErrorCode
+from livekit_agent.answer_hints import scenario_difficulty
 from livekit_agent.credential_resolver import CredentialResolver
 from livekit_agent.error_delivery import send_error_and_disconnect
 from livekit_agent.error_mapper import AgentErrorMapper
 from livekit_agent.job_orchestrator import AgentJobOrchestrator
 from livekit_agent.log_redaction import install_log_redaction
 from livekit_agent.plugin_errors import PluginInitError
+from livekit_agent.plugin_factory import SessionPlugins
 from livekit_agent.provider_registry import ProviderRegistry
 from livekit_agent.session_policy import build_session_connect_options
 from livekit_agent.transcript_events import derive_transcript_event_id
@@ -374,6 +376,15 @@ async def entrypoint(ctx: JobContext):
             document_content=document_content,
             scenario_prompt=scenario_prompt,
         )
+
+        if isinstance(plugins, SessionPlugins):
+            orchestrator.configure_answer_hints(
+                llm_factory=plugins.hint_llm_factory,
+                owner_id=str(getattr(user_settings, "user_id", "")),
+                difficulty=scenario_difficulty(
+                    custom_prompt, scenario_prompt=scenario_prompt
+                ),
+            )
 
         agent = EchoTalkAgent(
             session_id=session_id,
