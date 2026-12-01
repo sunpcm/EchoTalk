@@ -15,7 +15,7 @@ EchoTalk Provider 注册中心与插件集构造收口边界 (RF-09 ProviderRegi
 from typing import Any
 
 from livekit_agent.credential_resolver import ResolvedCustomCredentials
-from livekit_agent.plugin_factory import PluginFactory
+from livekit_agent.plugin_factory import PluginFactory, SessionPlugins
 
 
 class ProviderRegistry:
@@ -50,23 +50,23 @@ class ProviderRegistry:
             resolved.stt_provider,
             resolved.stt_key,
         )
-        llm = PluginFactory.create_llm(
-            resolved.llm_provider,
-            resolved.llm_key,
-            resolved.model,
-        )
+
+        def llm_factory():
+            return PluginFactory.create_llm(
+                resolved.llm_provider, resolved.llm_key, resolved.model
+            )
+
+        llm = llm_factory()
         tts = PluginFactory.create_tts(
             resolved.tts_provider,
             resolved.tts_key,
         )
         vad = PluginFactory.create_vad()
 
-        return {
-            "stt": stt,
-            "llm": llm,
-            "tts": tts,
-            "vad": vad,
-        }
+        return SessionPlugins(
+            {"stt": stt, "llm": llm, "tts": tts, "vad": vad},
+            llm_factory,
+        )
 
     @classmethod
     def from_system_defaults(cls) -> dict[str, Any]:

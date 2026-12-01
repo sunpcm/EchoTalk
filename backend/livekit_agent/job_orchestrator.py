@@ -17,9 +17,12 @@ from livekit.agents import (
     ConversationItemAddedEvent,
     ErrorEvent,
     JobContext,
+    llm,
+    room_io,
 )
 
 from agent_analysis_contract import KnownAgentErrorCode
+from livekit_agent.answer_hints import RPC_METHOD, AnswerHints, Difficulty
 from livekit_agent.error_delivery import send_error_and_disconnect
 from livekit_agent.error_mapper import AgentErrorMapper
 from livekit_agent.transcript_sink import TranscriptSink
@@ -81,6 +84,102 @@ class AgentJobOrchestrator:
         self._closed: bool = False
         self._drain_deadline: float | None = None
         self._sink_close_task: asyncio.Task[bool] | None = None
+        self._hint_config: tuple[Callable[[], llm.LLM], str, Difficulty] | None = None
+        self.answer_hints: AnswerHints | None = None
+
+    def configure_answer_hints(
+        self,
+        *,
+        llm_factory: Callable[[], llm.LLM],
+        owner_id: str,
+        difficulty: Difficulty,
+    ) -> None:
+        self._hint_config = (llm_factory, owner_id, difficulty)
+
+    def _bind_answer_hints(
+        self, participant: Any, agent_session: AgentSession
+    ) -> room_io.RoomOptions | None:
+        if self._hint_config is None:
+            return None
+        factory, owner, difficulty = self._hint_config
+        identity = getattr(participant, "identity", None)
+        # Session token identity is owner UUID (disabled lease mode) or
+        # owner UUID:integer generation (cloud lease mode).
+        if (
+            not owner
+            or not isinstance(identity, str)
+            or not (
+                identity == owner
+                or (
+                    identity.startswith(owner + ":")
+                    and identity.removeprefix(owner + ":").isdigit()
+                )
+            )
+        ):
+            return None
+
+        def is_linked() -> bool:
+            try:
+                linked = agent_session.room_io.linked_participant
+                return (
+                    linked is not None
+                    and linked.identity == identity
+                    and identity in self.ctx.room.remote_participants
+                )
+            except Exception:
+                return False
+
+        hints = AnswerHints(
+            llm_factory=factory,
+            difficulty=difficulty,
+            participant_identity=identity,
+            is_linked=is_linked,
+        )
+        local = self.ctx.room.local_participant
+        try:
+            local.register_rpc_method(RPC_METHOD, hints.rpc)
+        except Exception:
+            logger.warning("Answer hints RPC registration failed")
+            return None
+        self.answer_hints = hints
+
+        @agent_session.on("agent_state_changed")
+        def on_agent_state(event):
+            hints.agent_state(event.new_state)
+
+        @agent_session.on("user_state_changed")
+        def on_user_state(event):
+            hints.user_state(event.new_state)
+
+        @agent_session.on("close")
+        def on_session_close(event):
+            hints.stop()
+
+        @self.ctx.room.on("participant_disconnected")
+        def on_participant_disconnected(disconnected):
+            if disconnected.identity == identity:
+                hints.reset_turn()
+
+        @self.ctx.room.on("disconnected")
+        def on_room_disconnected(*args):
+            hints.stop()
+
+        return room_io.RoomOptions(
+            participant_identity=identity,
+            text_output=room_io.TextOutputOptions(next_in_chain=hints),
+        )
+
+    async def _close_answer_hints(self) -> None:
+        hints = self.answer_hints
+        if hints is None:
+            return
+        hints.stop()
+        self.answer_hints = None
+        try:
+            self.ctx.room.local_participant.unregister_rpc_method(RPC_METHOD)
+        except Exception:
+            logger.warning("Answer hints RPC unregistration failed")
+        await hints.close()
 
     @property
     def error_tasks(self) -> frozenset[asyncio.Task[Any]]:
@@ -310,6 +409,9 @@ class AgentJobOrchestrator:
         3. 关闭 TranscriptSink（保留其自有 8.0s 排空预算与 bool 返回值语义）。
         """
         self._closing = True
+        # Optional hint shutdown must not interfere with transcript/error cleanup.
+        if self.answer_hints is not None:
+            self.answer_hints.stop()
         loop = asyncio.get_running_loop()
         if self._drain_deadline is None:
             self._drain_deadline = loop.time() + max(
@@ -326,10 +428,16 @@ class AgentJobOrchestrator:
             await self._drain_error_tasks(deadline)
         finally:
             try:
-                sink_result = await self._close_sink()
-                if not is_reentrant_error_task and self._error_tasks:
-                    await asyncio.sleep(0)
-                    await self._drain_error_tasks(deadline)
+                try:
+                    try:
+                        await self._close_answer_hints()
+                    except Exception:
+                        logger.warning("Answer hints shutdown failed")
+                finally:
+                    sink_result = await self._close_sink()
+                    if not is_reentrant_error_task and self._error_tasks:
+                        await asyncio.sleep(0)
+                        await self._drain_error_tasks(deadline)
             finally:
                 if is_reentrant_error_task and current is not None:
                     self._in_close_tasks.discard(current)
@@ -361,7 +469,7 @@ class AgentJobOrchestrator:
         await self.ctx.connect(auto_subscribe=AutoSubscribe.AUDIO_ONLY)
         logger.info("Agent 已连接到房间: %s", self.safe_session_id)
 
-        await self.ctx.wait_for_participant()
+        participant = await self.ctx.wait_for_participant()
         logger.info("参与者已加入房间: session=%s", self.safe_session_id)
 
         self.session_id = self.ctx.room.name
@@ -390,6 +498,8 @@ class AgentJobOrchestrator:
             agent_session = self._session_factory()
             self.agent_session = agent_session
 
+            hint_room_options = self._bind_answer_hints(participant, agent_session)
+
             @agent_session.on("conversation_item_added")
             def on_conversation_item(event: ConversationItemAddedEvent):
                 """
@@ -398,6 +508,8 @@ class AgentJobOrchestrator:
                 用户发言的转录已在 on_user_turn_completed 中处理（附带 emotion_state），
                 此处仅负责 assistant 消息的持久化。
                 """
+                if self.answer_hints is not None:
+                    self.answer_hints.observe_message(event.item)
                 if self._persist_assistant_fn is not None:
                     self._persist_assistant_fn(event, self.session_id, sink=self.sink)
 
@@ -411,7 +523,12 @@ class AgentJobOrchestrator:
 
             # 启动语音管线
             try:
-                await agent_session.start(agent, room=self.ctx.room)
+                if hint_room_options is not None:
+                    await agent_session.start(
+                        agent, room=self.ctx.room, room_options=hint_room_options
+                    )
+                else:
+                    await agent_session.start(agent, room=self.ctx.room)
                 self.started = True
             except Exception:
                 fallback_code = (

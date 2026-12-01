@@ -14,8 +14,18 @@ export function useConnectionState() {
   return "connected";
 }
 
+const localParticipant = { sid: "local-sid", identity: "fixture-user", performRpc: async (params) => {
+  (window.__answerHintRpcs ??= []).push(params);
+  return JSON.stringify({ turn_id: JSON.parse(params.payload).turn_id, status: "ready", hints: ["My name is ... and I'm learning English.", "I'm ... Nice to meet you!", "You can call me ..."] });
+}};
+const room = { localParticipant };
+const agent = { sid: "agent-sid", identity: "fixture-agent" };
+const timestamp = Date.now();
+export function useIsSpeaking() { return false; }
+
 export function useVoiceAssistant() {
   return {
+    agent,
     state: "listening",
     audioTrack: null,
     agentTranscriptions: [
@@ -23,20 +33,20 @@ export function useVoiceAssistant() {
         id: "fixture-question",
         text: "What is your name?",
         final: true,
-        firstReceivedTime: Date.now(),
+        firstReceivedTime: timestamp,
       },
     ],
   };
 }
 
 export function useRoomContext() {
-  return {};
+  return room;
 }
 
 export function useDataChannel() {}
 
 export function useLocalParticipant() {
-  return { localParticipant: {}, microphoneTrack: null };
+  return { localParticipant, microphoneTrack: null };
 }
 
 export function useTrackTranscription() {
@@ -46,7 +56,7 @@ export function useTrackTranscription() {
         id: "fixture-transcript",
         text: "I want to practice English.",
         final: true,
-        firstReceivedTime: Date.now(),
+        firstReceivedTime: timestamp - 1000,
       },
     ],
   };
@@ -318,10 +328,11 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(recommendationRegion(page)).toBeVisible();
 
-    await page.keyboard.press(tabKey);
     const firstRecommendation = page.getByRole("button", {
       name: `复制推荐回答 1: ${RECOMMENDATION_TEXT}`,
     });
+    await expect(firstRecommendation).toBeVisible();
+    await page.keyboard.press(tabKey);
     await expect(firstRecommendation).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(firstRecommendation.getByText(zhCN.answerRecommendations.copied)).toBeVisible();
@@ -353,11 +364,12 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
     await page.keyboard.press(tabKey);
     await expect(toggle).toBeFocused();
     await page.keyboard.press("Enter");
-    await page.keyboard.press(tabKey);
 
     const firstRecommendation = page.getByRole("button", {
       name: `复制推荐回答 1: ${RECOMMENDATION_TEXT}`,
     });
+    await expect(firstRecommendation).toBeVisible();
+    await page.keyboard.press(tabKey);
     await expect(firstRecommendation).toBeFocused();
 
     await page.setViewportSize({ width: 1280, height: 800 });

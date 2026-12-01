@@ -1,16 +1,35 @@
 import React from "react";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { AnswerRecommendations } from "./AnswerRecommendations";
+import { AnswerRecommendationsView } from "./AnswerRecommendations";
 import { zhCN } from "@/i18n/zh-CN";
 
 const t = zhCN.answerRecommendations;
 
 // Mock @livekit/components-react hook
 const mockUseVoiceAssistant = vi.fn();
-vi.mock("@livekit/components-react", () => ({
-  useVoiceAssistant: () => mockUseVoiceAssistant(),
-}));
+// Presentational clipboard tests retain their synthetic historical fixtures.
+function AnswerRecommendations() {
+  const {
+    agentTranscriptions,
+    state,
+    hints = [
+      "My name is ... and I'm learning English.",
+      "I'm ... Nice to meet you!",
+      "You can call me ...",
+    ],
+  } = mockUseVoiceAssistant();
+  const latest = agentTranscriptions.at(-1);
+  const text = latest?.text.trim();
+  const ready = latest?.final && text && state === "listening";
+  return (
+    <AnswerRecommendationsView
+      scopeKey={ready ? JSON.stringify([latest.id, text]) : null}
+      status={ready ? "ready" : "waiting"}
+      hints={ready ? hints : []}
+    />
+  );
+}
 
 describe("AnswerRecommendations", () => {
   beforeEach(() => {
@@ -322,6 +341,11 @@ describe("AnswerRecommendations", () => {
           text: "Why do you learn English?",
           final: true,
         },
+      ],
+      hints: [
+        "I think it's because ...",
+        "The main reason is that ...",
+        "Well, in my opinion, it's because ...",
       ],
       state: "listening",
     });
