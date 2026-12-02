@@ -4,6 +4,8 @@
 > 确认日期：2026-11-15；确认范围：SGEC 推荐 A。
 > 设计基线：`codex/B1-learning-events-20261112@0aae655928cf046482627830aee9df6cb7fc1fc1`。
 > 本文件只定义纯离线边界，不改默认分析、数据库/API、BKT、learning events 或依赖。
+> §7 的未验项限于 SGEC-OFF 离线交付时点。后续运行时接线见[接线方案](./SGEC_INTEGRATION_PLAN.md)，
+> 模型鉴权与推理分别按 [API 验收手册](./SGEC_API_ACCEPTANCE.md)核验。
 
 ## 1. 目标与边界
 

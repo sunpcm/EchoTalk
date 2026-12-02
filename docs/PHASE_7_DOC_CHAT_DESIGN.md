@@ -402,7 +402,9 @@ src/components/doc-chat/
 
 - **`DocUploadCard.tsx`**:
   - 支持拖拽或点击选择 `.md` / `.txt` 文件
-  - 使用原生 `FileReader` 在浏览器端读取为字符串文本（不上传文件到服务器）
+  - 选择文件时，浏览器用 `FileReader` 在本机读取原文件并解码为可编辑文本。原文件不作为附件上传。
+    点击开始并创建会话时，前端通过 `POST /api/sessions` 的 `doc_context.raw_text` 提交编辑框内的正文。
+    后端将正文持久化到 `session_contexts.document_content`，房间 Agent 读取后放入发给本次对话模型的系统提示。
   - 提供 `Textarea` 允许直接粘贴或编辑内容
   - 实时显示字符数 / 预估 Token 数
 

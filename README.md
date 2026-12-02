@@ -3,9 +3,12 @@
   <h1>EchoTalk — AI 英语口语练习平台</h1>
 </div>
 
-EchoTalk 用实时 AI 对话帮助练习英语口语：选择推荐场景或导入 DocTalk 文本，
-通过 LiveKit 语音练习，结束后查看转录、发音与语法反馈、技能掌握度及学习进度。
-基础轨使用服务端 Provider 配置；自定义轨支持 BYOK（自备密钥），仍受账号权限与配置验证约束。
+EchoTalk 通过 LiveKit 让学习者与 AI 练习英语口语。基础轨使用服务端 Provider 配置，自定义轨使用账号验证过的自备密钥（BYOK）。
+
+- **练习推荐场景**时，在首页场景卡上选择「口语难度」（基础、进阶、挑战），再点「进入练习」。档位调整教师的措辞和追问，课程材料保留原有 CEFR 等级。
+- **使用 DocTalk** 时，在首页打开「文档对话」，粘贴文本或选取 TXT、Markdown 文件。导入时草稿留在浏览器。点击「开始对话」创建会话时，后端接收并保存正文和对话指令，Agent 随后将两者交给本次对话的语言模型。
+- **通话中**可查看实时字幕。「回答推荐」在宽屏常显，窄屏需展开。当面板可见、教师说完且轮到学习者回答时，Agent 可按最近对话和口语档位生成英文提示。
+- **练习结束后**可在会话报告查看分析结果，在首页查看技能掌握度及学习进度。默认发音反馈来自文本模拟，默认语法反馈来自演示规则。可选的 SGEC 语法分析需单独配置。[语法评估验收手册](docs/SGEC_API_ACCEPTANCE.md)
 
 ## 当前状态
 
@@ -16,7 +19,7 @@ EchoTalk 用实时 AI 对话帮助练习英语口语：选择推荐场景或导�
 
 - Web：React/Vite 产品客户端。
 - iOS：同一前端的 Capacitor 工程与构建/同步入口。
-- macOS：`tools/macos-m1-native-probe` 是独立认证探针，尚非正式桌面客户端。
+- macOS：[独立探针](tools/macos-m1-native-probe/README.md)覆盖原生认证与离线媒体接线，正式桌面客户端的交付状态见总账。
 - Android / Windows：后续扩展方向，当前无正式交付。
 
 ## 架构与目录
@@ -28,7 +31,7 @@ EchoTalk 用实时 AI 对话帮助练习英语口语：选择推荐场景或导�
 ```text
 apps/vite-app/                  React + TypeScript + Zustand，共享产品 UI
   src/                         产品源码入口：App/Dashboard、组件、数据、状态、hooks、i18n、lib、platform
-    components/dashboard/      从 App.tsx 原样抽取的 Dashboard 组件（PR185）
+    components/dashboard/      推荐场景、活动会话与学习进度组件
     data/                      只读查询与数据访问 hooks（进度/语法/只读契约）
     lib/api.generated.ts       由真实 OpenAPI 生成的 HTTP API 类型（禁止手改）
     lib/agentAnalysis.generated.ts   G3 同源生成契约（Python 单源，见 agent-analysis.contract.generated.json）
@@ -40,7 +43,7 @@ backend/                       FastAPI + SQLAlchemy / Alembic
   services/                   分析、BKT 知识追踪、课程与设置等业务
   data/                       版本化离线教学语料（teaching_materials.json）
 packages/configs/              共享工具配置
-tools/macos-m1-native-probe/    可行性认证探针，非正式桌面工程
+tools/macos-m1-native-probe/    独立的原生认证与媒体探针
 docs/                         架构、契约与验收资料
 ```
 
@@ -67,7 +70,7 @@ uv sync --frozen --group dev --python 3.12 --no-python-downloads
 cd ..
 # 已有配置先备份；否则从认证骨架开始
 if [ -f .env ]; then
-  cp -p .env ".env.backup.$(date +%Y%m%d%H%M%S)"
+  cp -p .env ".env.backup-$(date +%Y%m%d%H%M%S).local"
 else
   cp .env.example .env
 fi
@@ -88,6 +91,7 @@ ACTIVE_CREDENTIAL_KEY_VERSION=local-v1
 LIVEKIT_URL=wss://<你的LiveKit主机>
 LIVEKIT_API_KEY=<LiveKit服务端key>
 LIVEKIT_API_SECRET=<LiveKit服务端secret>
+# 以下为基础轨的 Provider 配置；自定义轨在账号设置中填写并验证密钥
 DEEPGRAM_API_KEY=<STT密钥>
 CARTESIA_API_KEY=<TTS密钥>
 DEFAULT_LLM_PROVIDER=siliconflow
@@ -152,13 +156,15 @@ pnpm dev:vite
 访问 `https://localhost:5173`，按本地开发证书配置完成信任并授权麦克风。
 新账号默认免费且使用自定义轨：首次练习前须在设置界面选择 Provider、填写 STT/LLM/TTS 密钥并验证保存；
 免费账号不能关闭自定义模式，仅填写服务端 `.env` 不等于该账号可使用基础轨。
-Vite 将 `/api` 代理至 `http://localhost:8000`，按 `LIVEKIT_URL` 配置 WebSocket 代理；
+Web 默认访问同源 `/api`。跨源时给 `VITE_API_BASE_URL` 设置绝对地址，旧环境示例中的 `VITE_API_URL` 对产品客户端无效。
+Vite 开发服务器将 `/api` 代理至 `http://localhost:8000`，按 `LIVEKIT_URL` 配置 WebSocket 代理；
 真实语音仍依赖 WSS、ICE/TURN 可达性、有效 Provider 与 Agent 注册，不能靠 Mock 开关推定通过。
 若浏览器直接跨源访问 API，需将 `https://localhost:5173` 加入后端 `CORS_ORIGINS` JSON 数组；不要使用通配符。
 
 API 存活探测为 `http://localhost:8000/api/health`；它不检查真实语音。
 接口定义见 [canonical OpenAPI](backend/openapi.json)，运行中的交互文档为 `http://localhost:8000/docs`。
-[Compose 配置](docker-compose.yml)是备选本地集成入口，迁移与参考数据仍需独立处理；不代表一键真实语音或生产部署。
+[Compose](docker-compose.yml) 是另一条启动路径。PostgreSQL 健康后，`echotalk-migrate` 自动执行 `alembic upgrade head`，成功才启动 API、Agent 和 Worker。参考技能仍需单独播种。
+Web 容器构建 production 包。要使用登录功能，构建时须配置 OIDC 并留空 dev token。其语音代理单独使用 Compose 中的 `LIVEKIT_UPSTREAM`，接入自己的 LiveKit 时需与后端地址核对。[Compose 启动契约](docs/COMPOSE_STARTUP_CONTRACT.md)
 
 ## 验证入口与安全边界
 
@@ -168,15 +174,15 @@ API 存活探测为 `http://localhost:8000/api/health`；它不检查真实语�
 ```bash
 # 仓库根：前端质量与构建
 pnpm lint && pnpm typecheck && pnpm format:check && pnpm build
-# apps/vite-app：真实Vitest、Fake API浏览器E2E
-pnpm test
-pnpm test:e2e
-# backend：仅在测试环境/数据库已显式隔离后执行
-uv run --frozen python -m pytest --cov=. --cov-report=term-missing
+# 仓库根：Vite 客户端 Vitest 和 Fake API 浏览器 E2E
+pnpm --filter vite-app test
+pnpm --filter vite-app test:e2e
+# 仓库根：仅在后端测试环境和数据库已显式隔离后执行
+(cd backend && uv run --frozen python -m pytest --cov=. --cov-report=term-missing)
 ```
 
 Fake API E2E 不代替真实 IdP、LiveKit/Provider、设备或生产验收；各类验收证据须分别记录。
-开发仅显式 dev token；生产只用 OIDC，校验 issuer/audience/JWKS，失败关闭。
+上述开发步骤显式使用 dev token。生产使用 OIDC，校验 issuer、audience 和 JWKS，失败关闭。
 原生客户端是 public client，不含 client secret；服务端密钥、用户 Token 和 BYOK 密文不得进入前端包或诊断日志。
 构建与 dev 配置隔离：平台构建入口 `pnpm build:web` / `pnpm build:ios` 读取 app 目录配置，
 输出隔离在 `dist/<platform>/<mode>`；根 `.env` 不能直接当发布配置，生产包不得含 dev token。
@@ -187,4 +193,4 @@ Fake API E2E 不代替真实 IdP、LiveKit/Provider、设备或生产验收；�
 - [文档总索引](docs/README.md)
 - [跨平台架构](docs/CROSS_PLATFORM_ARCHITECTURE.md) · [认证生命周期](docs/CROSS_PLATFORM_AUTH_LIFECYCLE.md) · [通话占用契约](docs/CROSS_PLATFORM_CALL_LEASE.md)
 - [原生认证验证及未验边界](docs/verification/cross-platform/MACOS-M1-NATIVE-AUTH.md)
-- 历史状态/阶段计划归档：[文档统一归档目录](docs/archive/2026-11-21-document-consolidation/)
+- [旧状态页、阶段计划及其替代入口](docs/README.md#历史实现资料)

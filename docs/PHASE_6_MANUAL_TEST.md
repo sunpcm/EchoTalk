@@ -1,5 +1,10 @@
 # Phase 6 手工验收测试手册
 
+> 下文保留 Phase 6 原始用例。执行用例 2 时，先记录原设置：无效 Key 的保存请求返回
+> HTTP 422（`provider_key_validation_failed`），原先有效的配置应保留。SiliconFlow 的应用鉴权
+> 使用聊天模型目录；验收前检才另查目录结构和所选模型，旧地址仅供诊断。详见 [SGEC 前检 §5.1](./SGEC_API_ACCEPTANCE.md#51-生产鉴权与命令前检的差异)。
+> 通话前另按[真实链路手册](./REAL_FLOW_ACCEPTANCE.md)核对实际运行版本和凭据轨道。
+
 ## 1. 测试准备与前置环境
 
 - 安装新加入的依赖 (如果处于新环境): `uv pip install aiohttp`
