@@ -1,8 +1,8 @@
 # SGEC 接线方案与验收边界
 
-> 本文记录 SGEC 接线方案、文件/函数级改动与验收边界，作为实施参考；SGEC 开关默认 false，
-> 运行仍走 DemoRule。接线是否合入、合成 PG 计数、真实 API 与人工 gold 评估的当前状态见
-> 根目录 [TODO 总账](../TODO.md)，不在本文维护第二份进度。
+> SGEC 接线已随 #203（`497ff3c`）合入，开关默认 false，默认运行 DemoRule。
+> 本文保留接线设计与入账门禁。模型前检和合成输入的真实推理见 [SGEC API 验收](./SGEC_API_ACCEPTANCE.md)，
+> 教学质量见[人工标注指南](./GOLD_ANNOTATION_GUIDE.md)，当前状态见[总账](../TODO.md)。
 
 ## 1. 目标与边界
 
@@ -63,7 +63,7 @@ learning events。SGEC-OFF 仍是结构校验输入，其固定
 
 ### 3.1 DTO 映射
 
-未来 adapter 从 SGEC 核心字段重建 I1 对象，metadata 来自**受信调用事实**而非模型输出：
+adapter 从 SGEC 核心字段重建 I1 对象，metadata 来自**受信调用事实**而非模型输出：
 
 ```text
 SGEC finding(skill_tag, original, corrected, error_type, confidence)
@@ -136,7 +136,6 @@ payload；SGEC 结构校验的 `offline_synthetic`/null 元数据不直接进入
 
 SGEC-OFF 与 SGEC 接线代码已完成离线实现与合成测试代码；离线结构通过不等于教学质量/纠错正确性/
 真实模型准确率通过。
-`WeeklyGrammarSkillTag.other` 不在当前 `SEED_SKILLS` 十项中，周报六类不是技能全集。真实 Provider、
-真实 API、教学质量、生产行为与人工 gold 仍未验。代码合入只表示主线具备接线实现；
-默认启用、真实 API 与生产交付另行验收。
+`WeeklyGrammarSkillTag.other` 不在当前 `SEED_SKILLS` 十项中，周报六类不是技能全集。
+合成输入的真实 Provider 推理验证了严格响应与接线；教学准确率需独立人工 gold，生产启用和交付需目标环境的证据。
 当前交付、真实验收状态及待办只看根目录 [TODO 总账](../TODO.md)。

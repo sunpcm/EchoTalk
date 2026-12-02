@@ -1,9 +1,7 @@
 # SGEC API 验收边界与受控 smoke
 
-> 本文只列 SGEC 默认关闭时的配置键、受控验证命令、执行顺序与 NOT_RUN 边界，不包含任何
-> 真实密钥、费用结论、准确率结论或“已通过真实外部依赖”的声明。
-> SGEC 接线与合成 PG 的当前进度、是否合入、真实 API 与人工 gold 评估的当前状态统一见根目录
-> [TODO 总账](../TODO.md)，不在本文维护第二份进度。
+> 本文列出 SGEC 默认关闭时的配置键、受控命令与验收边界。§5 区分凭据鉴权、模型目录前检和
+> 一次真实推理的证据。接线范围见[接线方案](./SGEC_INTEGRATION_PLAN.md)，当前进度见[总账](../TODO.md)。
 
 ## 1. 默认行为与配置键
 
@@ -207,8 +205,12 @@ Key 必须是非空的可打印 ASCII 值；`op://` 引用、未解析的 `{{...
 本命令不输出或保存请求 header、原始响应正文、Key、上游错误正文或异常正文；它不调用收费推理，
 也不能证明余额、计费状态、实际推理能力或教学质量。
 
-本轮真实 Key 的目录 `current_gate` 已通过，历史 `/v1/user/info` 的 `410` 只作诊断；生产
+2026-11-26 充值前，真实 Key 的目录 `current_gate` 已通过，历史 `/v1/user/info` 的 `410` 只作诊断；生产
 `ProviderValidationService` 对同一目录的鉴权结果为 `verified`。选定模型的实际 SGEC POST
 返回 HTTP `402`，只形成本地 `sgec_llm_transport_failed` 类别，没有有效推理响应。官方
 [错误码 FAQ](https://docs.siliconflow.cn/docs/userguide/faqs/error-code) 将该状态解释为账户
-欠费、应充值后再试；本轮不充值，也不把这次发送计为成功推理或完整链路通过。
+欠费、应充值后再试。这次尝试按失败保留。
+
+2026-11-27 充值后，同一选定模型对合成错句返回 HTTP `200`，抽取的过去时错误通过严格契约。
+此后另一次合成音频云房间验收在会后完成 SGEC、B2 入账和只读重放。该记录覆盖技术链路；
+真实发音、人工 Gold 和实际账单分别取证。[11 月 27 日验收记录](https://github.com/sunpcm/EchoTalk/blob/497ff3ce9373880c37d97d83762cb1dae0966c5b/TODO.md#L73-L94)

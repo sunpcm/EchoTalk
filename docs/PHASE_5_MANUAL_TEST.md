@@ -2,6 +2,10 @@
 
 > 本文档覆盖 Phase 5 全部 4 个步骤的人工测试：数据层 API、Agent 双轨路由、前端设置抽屉、DataChannel 错误拦截。
 > 测试前需确保后端服务、LiveKit Agent 和前端开发服务器均已启动。
+>
+> 本文保留 Phase 5 原始操作和断言。§3 的默认系统轨、测试 Key 保存成功均属当时基线。
+> 当前免费账号默认 BYOK，按 [Phase 6 校验手册](./PHASE_6_MANUAL_TEST.md)核验保存与准入。
+> 测真实通话前先按[真实链路手册](./REAL_FLOW_ACCEPTANCE.md)核对站点、服务版本与录音配置。
 
 ---
 

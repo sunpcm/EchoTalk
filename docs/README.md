@@ -1,10 +1,6 @@
 # 文档导航
 
-本目录只保留能解释当前实现、指导验收或记录仍有效设计约束的文档。
-
-- **功能、子功能、当前进度、未验收、待办、卡点、开单**统一维护在根目录 [`TODO.md`](../TODO.md)，这是唯一事实来源。
-- 根目录 [`README.md`](../README.md) 负责项目入口、开发启动/配置命令与安全边界，不维护第二份进度。
-- 有效技术契约、操作手册、验收证据与历史记录仍保留在本目录，作为实施参考与证据，不承载“当前是否完成”的口径。
+首次使用或启动项目请看[产品入口与本地开发](../README.md)。当前状态统一在根目录 `TODO.md` 维护，按需查看[主线交付与验收](../TODO.md#主线交付与验收)、[可行动待办](../TODO.md#可行动待办)或 [GitHub 议题](../TODO.md#github-议题)。
 
 ## 架构与治理
 
@@ -13,14 +9,16 @@
 - [Agent 评审手册](./agent-review-loop.md)：三端评审循环、测试树、环境和并行边界。
 - [外部 CLI 自动评审接入](./REVIEW_LOOP_AUTOMATION.md)：本地状态门禁、授权、预算、暂停恢复及交付判定。
 - [实时语音栈选型与升级决策](./REALTIME_VOICE_SELECTION.md)：媒体、语音与教学职责分层、公开证据、候选路线及验收口径。
+- [Compose 启动契约](./COMPOSE_STARTUP_CONTRACT.md)说明数据库、一次性迁移、API 就绪检查与 Web 的启动顺序。
 
 ## 有效契约与验收
 
-- [macOS M1 原生认证验证](./verification/cross-platform/MACOS-M1-NATIVE-AUTH.md)：auth-only 探针安装包真实冷暖回跳及取消场景；API/媒体、真实 Provider 5 分钟 5 轮与设备测试尚欠，不代表 M1 整体通过。
-- [macOS M1 离线媒体接线](./verification/cross-platform/MACOS-M1-OFFLINE-MEDIA.md)：默认禁用的 native API、真实 SDK 自托管和离线回归；离线接线不代表 M1 真实通过。
-- [CP-02 客户端占用 API 前置验证](./verification/cross-platform/CP-02-LEASE-API.md)：API 原语与本地独立证据，未开放 Cloud 通话。
-- [CP-02 独立占用控制器验证](./verification/cross-platform/CP-02-LEASE-CONTROLLER.md)：未接 UI/Cloud 的本地前置模块。
-- [CP-01/05 Web 生命周期验证](./verification/cross-platform/CP-01-WEB-LIFECYCLE.md)：事件边界、恢复快照与清理，真实原生事件后验。
+- 练习交互见[文档导入契约](./CROSS_PLATFORM_DOC_IMPORT.md)和[动态回答提示契约](./CROSS_PLATFORM_ANSWER_RECOMMENDATIONS.md)。前者覆盖文件选取到本地草稿，提交正文和对话指令的边界见[产品入口](../README.md)。
+- 真实服务与费用分别查[真实链路验收手册](./REAL_FLOW_ACCEPTANCE.md)、[SGEC 语法评估验收手册](./SGEC_API_ACCEPTANCE.md)和[预发布资源与费用方案](./STAGING_RESOURCE_COST_PLAN.md)。运行范围与结果回查总账。
+- macOS 探针分两份记录：[原生认证回跳及取消](./verification/cross-platform/MACOS-M1-NATIVE-AUTH.md)、[离线媒体接线与回归](./verification/cross-platform/MACOS-M1-OFFLINE-MEDIA.md)。
+- 跨端局部验收记录：[占用 API](./verification/cross-platform/CP-02-LEASE-API.md)、[独立占用控制器](./verification/cross-platform/CP-02-LEASE-CONTROLLER.md)、[Web 生命周期](./verification/cross-platform/CP-01-WEB-LIFECYCLE.md)。
+
+下列阶段手册仍可按功能选取回归用例。运行环境按[本地开发说明](../README.md)准备，例如 Phase 5 的旧 `JWT_SECRET_KEY` 派生示例已由独立 Fernet 密钥环取代，Phase 7 的 Agent 使用 `python -m livekit_agent dev` 启动。
 
 | 阶段               | 技术说明                                         | 验收手册                                           | 补充设计                                                     |
 | ------------------ | ------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------ |
@@ -31,16 +29,25 @@
 
 ## 历史实现资料
 
-`history/` 保存按月的实施记录、已合并与未采纳决策、已完成待办和评审回执；只追加不改写，
-其中的计数与结论只属于当时提交。当前状态一律以根目录 [`TODO.md`](../TODO.md) 为准。
+[12 月 2 日总账快照](./archive/2026-12-02-status-snapshot.md)保留旧 PR 与候选分支验证矩阵、历史凭据验收与合成验收记录，以及旧议题索引。完整原文仍可用 `git show 4268bf4:TODO.md` 查阅。[11 月 5 日议题评估](./history/2026-11-05-issue-triage.md)也按当时基线阅读；议题的现行归类见[总账](../TODO.md#github-议题)。
 
-`archive/` 保留 Phase 1–4 技术说明与回归步骤，以及
-[2026-11-21 文档统一归档](./archive/2026-11-21-document-consolidation/) 中被 `TODO.md` 取代的旧状态页与阶段计划。
-归档内容不代表当前配置或项目状态；执行命令前必须对照现有代码和根目录 `README.md`。
+**11 月 21 日归档中，有三份建议先迁移现行技术文档的引用，再决定去留。**
+
+- [PROJECT_STATUS.md](./archive/2026-11-21-document-consolidation/PROJECT_STATUS.md) 仍被[周报时长](./WEEKLY_RECORDED_DURATION_CONTRACT.md)、[周报其余指标](./WEEKLY_REMAINING_METRICS_DESIGN.md)、[场景目标](./SCENARIO_GOALS_DESIGN.md)、[国际化迁移](./I18N_MIGRATION_DESIGN.md)和 [R2 契约](./R2_FOLLOWUP_CONTRACT.md)引用。当前状态查[根 TODO](../TODO.md)，引证历史验收的链接宜指向对应记录或固定 Git 版本。
+- [ARCHITECTURE_ROADMAP.md](./archive/2026-11-21-document-consolidation/ARCHITECTURE_ROADMAP.md) 的数据层设计仍被[前端数据层契约](./FRONTEND_DATA_LAYER_CONTRACT.md)引用。现行架构查[系统架构](./ARCHITECTURE.md)，迁移时保留原引用所需的设计依据。
+- [NEXT_PHASE_DECISIONS.md](./archive/2026-11-21-document-consolidation/NEXT_PHASE_DECISIONS.md) 的增量附录仍被[B2 实施计划](./B2_IMPLEMENTATION_PLAN.md)引用。已确认的业务口径查[学习事件设计](./LEARNING_EVENTS_DESIGN.md)和[B2 账本契约](./B2_LEDGER_CONTRACT.md)。
+
+**其余五份已有替代入口，可按用途逐份取舍。**
+
+- [OVERVIEW.md](./archive/2026-11-21-document-consolidation/OVERVIEW.md) 的产品用法与启动步骤查[根 README](../README.md)。
+- [归档 TODO.md](./archive/2026-11-21-document-consolidation/TODO.md) 和 [NEXT_ACTIONS.md](./archive/2026-11-21-document-consolidation/NEXT_ACTIONS.md) 的后续工作查[可行动待办](../TODO.md#可行动待办)。
+- [MVP_REFACTORING_REMEDIATION_PLAN.md](./archive/2026-11-21-document-consolidation/MVP_REFACTORING_REMEDIATION_PLAN.md) 和 [MACOS_MVP_DEVELOPMENT_PLAN.md](./archive/2026-11-21-document-consolidation/MACOS_MVP_DEVELOPMENT_PLAN.md) 的设计分别查[系统架构](./ARCHITECTURE.md)和[跨平台架构](./CROSS_PLATFORM_ARCHITECTURE.md)，交付范围查[主线交付与验收](../TODO.md#主线交付与验收)。
+
+历史与验收引用需另核。例如[11 月实施记录](./history/2026-11.md)仍引用旧 macOS 计划，[RF-06 验收记录](./verification/cross-platform/RF-06-ROOT-CLEANUP.md)仍引用旧重构计划，归档 TODO 也链接旧行动清单。可用 `git grep -n -F 'PROJECT_STATUS.md'` 替换文件名复查链接及正文引用。[Phase 1–4 技术说明与回归步骤](./archive/)、[历史实施与评审回执](./history/)及[验收记录](./verification/cross-platform/)应按文件判断。
 
 ## 文档维护规则
 
 - 不新增阶段 Prompt、临时聊天上下文或重复的全局开发规则。
 - 计划、功能、进度、卡点、待办、开单统一落入根目录 `TODO.md`；实现细节和人工验收分别进入对应技术说明与验收手册。
 - 命令、端口、依赖、功能状态或安全边界变化时，同一变更内同步更新文档。
-- 失效设计可直接删除，历史内容由 Git 保存，无需重复建立归档副本。
+- 内容过时时，先在入口标明适用基线和替代文档。维护者决定清理某个文件后，再处理指向它的引用。
