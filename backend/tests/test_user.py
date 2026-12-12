@@ -8,8 +8,8 @@ from pydantic import ValidationError
 from database import get_db
 from main import app
 from models.user import LLMProvider, STTProvider, SubscriptionTier, TTSProvider
-from routers.user import _decrypt_and_rotate, get_key_status
 from schemas.user import UserSettingsUpdate
+from services.user_settings_service import decrypt_and_rotate, get_key_status
 from utils.crypto import DecryptedCredential, EncryptedCredential
 
 
@@ -29,15 +29,15 @@ def test_reading_old_credential_reencrypts_with_active_version():
     )
     with (
         patch(
-            "routers.user.decrypt_api_key",
+            "services.user_settings_service.decrypt_api_key",
             return_value=DecryptedCredential("secret", needs_rotation=True),
         ) as decrypt,
         patch(
-            "routers.user.encrypt_api_key",
+            "services.user_settings_service.encrypt_api_key",
             return_value=EncryptedCredential("new-ciphertext", "new-v2"),
         ),
     ):
-        assert _decrypt_and_rotate(row, "stt") == "secret"
+        assert decrypt_and_rotate(row, "stt") == "secret"
 
     decrypt.assert_called_once_with("old-ciphertext", "old-v1")
     assert row.encrypted_stt_key == "new-ciphertext"

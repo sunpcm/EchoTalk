@@ -29,13 +29,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_e
 from sqlalchemy.pool import NullPool
 
 from models import LearningEvent
+from tests.schema_head import HEAD_REVISION
 
 BACKEND = Path(__file__).resolve().parents[1]
 VERSIONS = BACKEND / "alembic" / "versions"
 PG_DIALECT = postgresql.dialect()
 
 # Keep B2 SQL probes pinned to their original migration, independently of head.
-HEAD_REVISION = "voice_presets_v1"
 REVISION = "b2_ledger_hardening"
 PARENT = "b1_goal_evaluation"
 DATABASE_HOST = "127.0.0.1"
@@ -220,7 +220,8 @@ def test_revision_is_a_single_linear_head() -> None:
     history = list(script.walk_revisions())
     revisions = {revision.revision: revision for revision in history}
     assert script.get_heads() == [HEAD_REVISION]
-    assert revisions[HEAD_REVISION].down_revision == REVISION
+    assert revisions["session_startup_pending"].down_revision == "voice_presets_v1"
+    assert revisions["voice_presets_v1"].down_revision == REVISION
     assert revisions[REVISION].down_revision == PARENT
     assert history[0].revision == HEAD_REVISION
     for child, parent in pairwise(history):

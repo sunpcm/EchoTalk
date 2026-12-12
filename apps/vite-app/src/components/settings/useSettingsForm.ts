@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { UserSettingsResponse, UserSettingsUpdate } from "@/lib/api";
 import { beginLogout } from "@/lib/auth";
 import { zhCN } from "@/i18n/zh-CN";
+import { isSettingsRejection } from "@/i18n/settings-validation";
 import { DEFAULT_PROVIDER_IDS } from "@/lib/providerMetadata";
 import {
   buildSettingsUpdate,
@@ -257,8 +258,7 @@ export function useSettingsForm({
       // 不展示服务端原始报错，错误正文可能包含请求字段。
       let message: string = t.saveError;
       if (result.error === zhCN.errors.keyValidation) message = t.incomplete;
-      if (result.error === t.rejected || result.error === t.clientUpdateRequired)
-        message = result.error;
+      if (isSettingsRejection(result.error)) message = result.error;
       showError(message, cycle, operation, LOCAL_ERROR_DURATION_MS);
     }
   }, [
@@ -328,6 +328,7 @@ export function useSettingsForm({
     saveSuccess,
     toastError,
     hasPlatformKey,
+    canKeepPlatformKey,
     requiredKeys,
     changedLlm,
     setVoicePreset,

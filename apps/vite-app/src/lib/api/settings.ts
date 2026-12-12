@@ -5,6 +5,7 @@
 import type { ApiRequestOptions, ApiSchemas, OptionalNonNullable, WithRequired } from "./client";
 import { ApiError, request } from "./client";
 import { zhCN } from "@/i18n/zh-CN";
+import { settingsRejection } from "@/i18n/settings-validation";
 import * as apiRequestTimeoutModule from "../apiRequestTimeout";
 
 /** 用户双轨制配置（GET 响应） */
@@ -60,12 +61,7 @@ export function updateUserSettings(
       const t = zhCN.settings;
       let message: string = t.saveError;
       if (error.status === 409) message = t.voiceConflict;
-      if (error.status === 422) {
-        message =
-          error.data?.detail?.code === "voice_client_update_required"
-            ? t.clientUpdateRequired
-            : t.rejected;
-      }
+      if (error.status === 422) message = settingsRejection(error.data?.detail);
       throw new ApiError(error.status, message);
     }
     throw error;

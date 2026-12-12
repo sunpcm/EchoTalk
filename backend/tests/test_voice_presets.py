@@ -29,6 +29,7 @@ from services.validation_service import (
     ProviderValidationService,
 )
 from utils import crypto
+from utils.crypto import decrypt_api_key as read_fixture_key
 from voice_presets import PLATFORM_MODELS
 
 URL = "/api/user/settings"
@@ -113,7 +114,7 @@ def state(monkeypatch):
     check = AsyncMock(return_value=ProviderValidationResult(True, "verified"))
     monkeypatch.setattr(ProviderValidationService, "validate_llm_key", check)
     with (
-        patch("routers.user.decrypt_api_key", side_effect=AssertionError) as decrypt,
+        patch("utils.crypto.decrypt_api_key", side_effect=AssertionError) as decrypt,
         patch(
             "services.user_settings_service.decrypt_api_key", side_effect=AssertionError
         ) as service_decrypt,
@@ -141,7 +142,7 @@ async def test_platform_lifecycle_and_independent_get(state, first, second):
         row = owner.settings
         assert row.platform_key_version == "test-v2"
         assert (
-            crypto.decrypt_api_key(
+            read_fixture_key(
                 row.encrypted_platform_key, row.platform_key_version
             ).plaintext
             == "platform-secret"
@@ -221,9 +222,7 @@ async def test_platform_lifecycle_and_independent_get(state, first, second):
         ).status_code == 200
         assert owner.settings.voice_preset == second
         assert (
-            crypto.decrypt_api_key(
-                owner.settings.encrypted_platform_key, "test-v2"
-            ).plaintext
+            read_fixture_key(owner.settings.encrypted_platform_key, "test-v2").plaintext
             == "second-key"
         )
         switched = await client.put(URL, json=dict(CUSTOM, voice_revision=4))

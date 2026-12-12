@@ -1,5 +1,7 @@
 # SGEC 接线方案与验收边界
 
+> 2026-12-12 更新。本页提到的 `update_knowledge` 为历史设计。现有写入由 `services/learning_events.py` 管理，在学习事件事务内调用 `analysis_service._apply_bkt_updates`。旧直写入口已移除。演示分析不能入账，专项练对次数单独统计，历史重放口径保持不变。
+
 > SGEC 接线已随 #203（`497ff3c`）合入，开关默认 false，默认运行 DemoRule。
 > 本文保留接线设计与入账门禁。模型前检和合成输入的真实推理见 [SGEC API 验收](./SGEC_API_ACCEPTANCE.md)，
 > 教学质量见[人工标注指南](./GOLD_ANNOTATION_GUIDE.md)，当前状态见[总账](../TODO.md)。

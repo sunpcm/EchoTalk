@@ -170,9 +170,6 @@ importers:
       postcss:
         specifier: "catalog:"
         version: 8.5.6
-      postcss-nesting:
-        specifier: ^14.0.0
-        version: 14.0.0(postcss@8.5.6)
       rollup-plugin-visualizer:
         specifier: ^6.0.5
         version: 6.0.5(rollup@4.55.1)
@@ -517,24 +514,6 @@ packages:
         integrity: sha512-QxULHAm7cNu72w97JUNCBFODFaXpbDg+dP8b/oWFAZ2MTRppA3U00Y2L1HqaS4J6yBqxwa/Y3nMBaxVKbB/NsA==,
       }
     engines: { node: ">=20.19.0" }
-
-  "@csstools/selector-resolve-nested@4.0.0":
-    resolution:
-      {
-        integrity: sha512-9vAPxmp+Dx3wQBIUwc1v7Mdisw1kbbaGqXUM8QLTgWg7SoPGYtXBsMXvsFs/0Bn5yoFhcktzxNZGNaUt0VjgjA==,
-      }
-    engines: { node: ">=20.19.0" }
-    peerDependencies:
-      postcss-selector-parser: ^7.1.1
-
-  "@csstools/selector-specificity@6.0.0":
-    resolution:
-      {
-        integrity: sha512-4sSgl78OtOXEX/2d++8A83zHNTgwCJMaR24FvsYL7Uf/VS8HZk9PTwR51elTbGqMuwH3szLvvOXEaVnqn0Z3zA==,
-      }
-    engines: { node: ">=20.19.0" }
-    peerDependencies:
-      postcss-selector-parser: ^7.1.1
 
   "@epic-web/invariant@1.0.0":
     resolution:
@@ -2189,14 +2168,6 @@ packages:
       {
         integrity: sha512-YUifsXXuknHlUsmlgyY0PKzgPOr7/FjCePfHNt0jxm83wHZi44VDMQ7/fGNkjY3/jV1MC+1CmZbaHzugyeRtpg==,
       }
-
-  cssesc@3.0.0:
-    resolution:
-      {
-        integrity: sha512-/Tb/JcjK111nNScGob5MNtsntNM1aCNUDipB/TkwZFhyDrrE47SOx/18wF2bbjgc3ZzCSKW1T5nt5EbFoAz/Vg==,
-      }
-    engines: { node: ">=4" }
-    hasBin: true
 
   csstype@3.2.3:
     resolution:
@@ -3868,22 +3839,6 @@ packages:
       }
     engines: { node: ">= 0.4" }
 
-  postcss-nesting@14.0.0:
-    resolution:
-      {
-        integrity: sha512-YGFOfVrjxYfeGTS5XctP1WCI5hu8Lr9SmntjfRC+iX5hCihEO+QZl9Ra+pkjqkgoVdDKvb2JccpElcowhZtzpw==,
-      }
-    engines: { node: ">=20.19.0" }
-    peerDependencies:
-      postcss: ^8.4
-
-  postcss-selector-parser@7.1.1:
-    resolution:
-      {
-        integrity: sha512-orRsuYpJVw8LdAwqqLykBj9ecS5/cRHlI5+nvTo8LcCKmzDmqVORXtOIYEEQuL9D4BxtA1lm5isAqzQZCoQ6Eg==,
-      }
-    engines: { node: ">=4" }
-
   postcss-value-parser@4.2.0:
     resolution:
       {
@@ -5348,14 +5303,6 @@ snapshots:
 
   "@csstools/css-tokenizer@4.0.0": {}
 
-  "@csstools/selector-resolve-nested@4.0.0(postcss-selector-parser@7.1.1)":
-    dependencies:
-      postcss-selector-parser: 7.1.1
-
-  "@csstools/selector-specificity@6.0.0(postcss-selector-parser@7.1.1)":
-    dependencies:
-      postcss-selector-parser: 7.1.1
-
   "@epic-web/invariant@1.0.0": {}
 
   "@esbuild/aix-ppc64@0.27.2":
@@ -6317,8 +6264,6 @@ snapshots:
       source-map-js: 1.2.1
 
   css.escape@1.5.1: {}
-
-  cssesc@3.0.0: {}
 
   csstype@3.2.3: {}
 
@@ -7380,18 +7325,6 @@ snapshots:
   pluralize@8.0.0: {}
 
   possible-typed-array-names@1.1.0: {}
-
-  postcss-nesting@14.0.0(postcss@8.5.6):
-    dependencies:
-      "@csstools/selector-resolve-nested": 4.0.0(postcss-selector-parser@7.1.1)
-      "@csstools/selector-specificity": 6.0.0(postcss-selector-parser@7.1.1)
-      postcss: 8.5.6
-      postcss-selector-parser: 7.1.1
-
-  postcss-selector-parser@7.1.1:
-    dependencies:
-      cssesc: 3.0.0
-      util-deprecate: 1.0.2
 
   postcss-value-parser@4.2.0: {}
 

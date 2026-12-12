@@ -14,6 +14,7 @@ import {
   validateCallLeaseOwner,
   type CallLeaseOwner,
   createSession,
+  cancelSessionStart,
   getSessionToken,
   endSession,
   dispatchAgent,
@@ -1768,6 +1769,28 @@ describe("API client", () => {
           body: JSON.stringify({ mode: "free_talk" }),
         }),
       );
+    });
+
+    it("keeps the same UUID header on create and bodyless cancellation only", async () => {
+      const id = "64570c01-a63b-4587-9d35-46c543ef8470";
+      const key = "f94e4e44-e216-43ab-811e-b9c58acdf07d";
+      fetchMock().mockResolvedValue({ ok: true, json: async () => ({ id }) } as Response);
+      await createSession("scenario", undefined, { idempotencyKey: key });
+      await cancelSessionStart(id, key);
+      await createSession("free_talk");
+      const [create, cancel, legacy] = fetchMock().mock.calls;
+      expect(create[1]?.body).toBe(JSON.stringify({ mode: "scenario" }));
+      expect(cancel[0]).toBe(`${getBaseUrl()}/sessions/${id}/cancel-start`);
+      expect(cancel[1]?.body).toBeUndefined();
+      for (const [, init] of [create, cancel]) {
+        expect(init?.method).toBe("POST");
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+      }
+      expect(new Headers(legacy[1]?.headers).has("Idempotency-Key")).toBe(false);
+      expect(() => createSession("scenario", undefined, { idempotencyKey: "" })).toThrow();
+      await expect(cancelSessionStart(id, "")).rejects.toThrow();
+      await expect(cancelSessionStart("bad", key)).rejects.toThrow();
+      expect(fetchMock()).toHaveBeenCalledTimes(3);
     });
 
     it("creates a session with docContext", async () => {

@@ -6,7 +6,7 @@ import * as api from "@/lib/api";
 import * as auth from "@/lib/auth";
 import { useAppStore } from "@/store/appStore";
 import { zhCN } from "@/i18n/zh-CN";
-import { formatStartedAt, resolveModeLabel } from "./activeSessions/shared";
+import { formatStartedAt, resolveModeLabel } from "@/i18n/sessionLabels";
 
 const fakeAppListeners = new Set<(state: { isActive: boolean }) => void>();
 let fakeAppGetState = vi.fn().mockImplementation(() => Promise.resolve({ isActive: true }));

@@ -25,17 +25,6 @@ class _ScalarResult:
         return self._value
 
 
-class _ScalarsResult:
-    def __init__(self, values):
-        self._values = values
-
-    def scalars(self):
-        return self
-
-    def all(self):
-        return self._values
-
-
 class _PassthroughAsyncContext:
     async def __aenter__(self):
         return self
@@ -65,23 +54,19 @@ async def _asgi_client_with_db(db):
             app.dependency_overrides[get_db] = saved_override
 
 
-def _conversation_db(session_id: uuid.UUID, user_content: str):
-    session = SimpleNamespace(id=session_id, status=SessionStatus.active)
-    history = [
-        Transcript(
-            session_id=session_id,
-            role=TranscriptRole.user,
-            content=user_content,
-            timestamp_ms=1,
-        )
-    ]
+def _conversation_db(session_id: uuid.UUID):
+    session = SimpleNamespace(
+        id=session_id, status=SessionStatus.active, startup_pending=True
+    )
+    history = [(TranscriptRole.user, "previous"), (TranscriptRole.assistant, "welcome")]
     added: list[Transcript] = []
 
     db = MagicMock()
     db.execute = AsyncMock(
         side_effect=[
             _ScalarResult(session),
-            _ScalarsResult(history),
+            history,
+            _ScalarResult(session),
         ]
     )
     db.add = MagicMock(side_effect=added.append)
@@ -91,7 +76,7 @@ def _conversation_db(session_id: uuid.UUID, user_content: str):
             added[-1].id = 2468
 
     db.flush = AsyncMock(side_effect=flush)
-    db.refresh = AsyncMock()
+    db.commit = AsyncMock()
     return db
 
 
@@ -224,7 +209,7 @@ async def test_conversation_success_contract_and_safe_logs(
     user_canary = "SYNTHETIC_PROMPT_CANARY_c690"
     model_canary = "SYNTHETIC_MODEL_CANARY_45f1"
     monkeypatch.setattr(settings, "DEFAULT_LLM_MODEL", model_canary)
-    db = _conversation_db(session_id, user_canary)
+    db = _conversation_db(session_id)
     client, create = _llm_client(content=sdk_reply)
 
     with (
@@ -248,12 +233,20 @@ async def test_conversation_success_contract_and_safe_logs(
     assert create_kwargs["model"] == model_canary
     assert create_kwargs["messages"] == [
         {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "previous"},
+        {"role": "assistant", "content": "welcome"},
         {"role": "user", "content": user_canary},
     ]
     assert create_kwargs["temperature"] == 0.7
     assert create_kwargs["max_tokens"] == 256
-    assert db.flush.await_count == 2
-    assert db.refresh.await_count == 1
+    assert [(c.args[0].role, c.args[0].content) for c in db.add.call_args_list] == [
+        (TranscriptRole.user, user_canary),
+        (TranscriptRole.assistant, expected_reply),
+    ]
+    db.flush.assert_awaited_once()
+    assert db.commit.await_count == 2
+    assert "FOR UPDATE" not in str(db.execute.await_args_list[0].args[0])
+    assert "FOR UPDATE" in str(db.execute.await_args_list[-1].args[0])
 
     records = _app_log_records(caplog)
     canaries = [user_canary, model_canary]
@@ -262,6 +255,41 @@ async def test_conversation_success_contract_and_safe_logs(
     _assert_safe_records(records, canaries)
     _assert_safe_records(caplog.records, canaries)
     assert any("LLM 回复完成" in record.getMessage() for record in records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,code",
+    [(SessionStatus.cancelled, 400), (SessionStatus.completed, 400), (None, 404)],
+)
+async def test_conversation_rechecks_owner_and_active_before_writing(status, code):
+    sid = uuid.uuid4()
+    db = _conversation_db(sid)
+    initial = SimpleNamespace(id=sid, status=SessionStatus.active)
+    latest = SimpleNamespace(id=sid, status=status) if status else None
+    db.execute.side_effect = [_ScalarResult(initial), [], _ScalarResult(latest)]
+
+    async def slow_reply(messages):
+        db.commit.assert_awaited_once()
+        db.add.assert_not_called()
+        db.flush.assert_not_awaited()
+        return "late"
+
+    with patch("routers.conversation.chat_completion", slow_reply):
+        async with _asgi_client_with_db(db) as http:
+            response = await http.post(
+                "/api/conversation/chat",
+                json={"session_id": str(sid), "message": "hello"},
+            )
+    assert response.status_code == code
+    db.add.assert_not_called()
+    db.flush.assert_not_awaited()
+    db.commit.assert_awaited_once()
+    locked = db.execute.await_args_list[-1].args[0]
+    assert "FOR UPDATE" in str(locked)
+    assert locked.get_execution_options()["populate_existing"] is True
+    assert sid in locked.compile().params.values()
+    assert "sessions.user_id =" in str(locked)
 
 
 @pytest.mark.asyncio
@@ -275,7 +303,7 @@ async def test_conversation_api_error_is_fixed_502_and_safe(caplog, monkeypatch)
     document_canary = "SYNTHETIC_ERROR_DOCUMENT_CANARY_25fa"
     model_canary = "SYNTHETIC_ERROR_MODEL_CANARY_833c"
     monkeypatch.setattr(settings, "DEFAULT_LLM_MODEL", model_canary)
-    db = _conversation_db(session_id, user_canary)
+    db = _conversation_db(session_id)
 
     request = MagicMock()
     request.headers = {"Authorization": f"Bearer {authorization_canary}"}
@@ -317,8 +345,10 @@ async def test_conversation_api_error_is_fixed_502_and_safe(caplog, monkeypatch)
     ]
     _assert_response_has_no_canaries(response, canaries)
     create.assert_awaited_once()
-    assert db.flush.await_count == 1
-    assert db.refresh.await_count == 0
+    db.add.assert_not_called()
+    db.flush.assert_not_awaited()
+    db.commit.assert_awaited_once()
+    assert db.execute.await_count == 2
     records = _app_log_records(caplog)
     _assert_safe_records(records, canaries)
     _assert_safe_records(caplog.records, canaries)

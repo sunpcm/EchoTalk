@@ -21,6 +21,7 @@ export interface ActiveSessionList {
   loadingMore: boolean;
   loadMoreError: boolean;
   fetchActiveSessions: () => void;
+  refreshFirstPage: () => void;
   loadMore: () => void;
   /** 目标是否仍在当前已展示列表中。 */
   hasSession: (sessionId: string) => boolean;

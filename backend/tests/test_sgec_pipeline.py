@@ -54,6 +54,7 @@ from services.sgec_provider import SGECGrammarProvider, SGECProviderError
 from services.user_account_deletion import delete_user_account
 from services.user_data_export import build_user_data_export
 from tests.pg_owner_client import OwnerClient, isolated_pg_url
+from tests.schema_head import HEAD_REVISION
 from time_utils import utc_now
 
 FROZEN_BKT_VERSION = "bkt-v1"
@@ -209,7 +210,7 @@ async def pipeline(monkeypatch):
     source_head = ScriptDirectory(
         str(Path(__file__).resolve().parents[1] / "alembic")
     ).get_current_head()
-    assert source_head == "voice_presets_v1"
+    assert source_head == HEAD_REVISION
     engine = create_async_engine(url, pool_pre_ping=True)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     user_id, session_id, job_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()

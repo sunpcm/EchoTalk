@@ -1,4 +1,7 @@
-import { randomUUID } from "node:crypto";
+// Node ESM globals used by this standalone test server.
+/* global Buffer, URL, console, process */
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const host = "127.0.0.1";
@@ -6,6 +9,7 @@ const port = Number(process.env.E2E_API_PORT ?? 18181);
 const sessions = new Map();
 const analysisJobs = new Map();
 const sessionIdempotency = new Map();
+const pendingStarts = new Set();
 const sessionGoalBindings = new Map();
 let accountDeleted = false;
 const settingsFixtures = new Map();
@@ -15,6 +19,13 @@ let transcriptId = 0;
 const isUuid = (value) =>
   typeof value === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+function readIdempotencyKey(request) {
+  const key = request.headers["idempotency-key"]?.trim().toLowerCase();
+  if (key === undefined) return undefined;
+  if (isUuid(key)) return key.replaceAll("-", "");
+  return /^[0-9a-f]{32}$/.test(key) ? key : null;
+}
 
 const INVALID_SETTINGS = "Invalid settings.";
 
@@ -86,7 +97,10 @@ function updateSettings(current, body, validationFixture) {
     const value = body[name];
     if (value == null) continue;
     if (typeof value !== "string" || !value.trim()) return invalid;
-    if (name === "llm_model" ? [...value].length > 100 : /[\r\n\x00]/.test(value)) return invalid;
+    if (
+      name === "llm_model" ? [...value].length > 100 : value.includes("\0") || /[\r\n]/.test(value)
+    )
+      return invalid;
   }
   const revisionProvided = Object.hasOwn(body, "voice_revision");
   if (revisionProvided && (!Number.isSafeInteger(body.voice_revision) || body.voice_revision < 0))
@@ -443,6 +457,15 @@ async function readJson(request, { allowEmpty = true } = {}) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+function analysisFixture(id) {
+  if (id.startsWith("analysis-success") || id.startsWith("grammar-only"))
+    return { status: "succeeded", attempt_count: 1 };
+  if (id.startsWith("analysis-failure") || id.startsWith("analysis-unsupported"))
+    return { status: "failed", attempt_count: 3 };
+  if (id.startsWith("analysis-pending")) return { status: "pending", attempt_count: 0 };
+  if (id.startsWith("analysis-running")) return { status: "running", attempt_count: 1 };
+}
+
 function createSession(mode) {
   const now = new Date().toISOString();
   return {
@@ -456,72 +479,33 @@ function createSession(mode) {
   };
 }
 
-const PILOT_GOALS = {
-  mat_biz_greet_b1: [
-    {
-      goal_id: "mat_biz_greet_b1:introduce_name_and_role",
-      goal_version: 1,
-      description_en: "Introduce your name and your job or role.",
-      description_zh: "介绍自己的姓名及工作/角色。",
-      criteria: ["State your name.", "State your job or role."],
-      evidence_types: ["transcript"],
-    },
-    {
-      goal_id: "mat_biz_greet_b1:ask_other_work_question",
-      goal_version: 1,
-      description_en: "Ask the other person a question about their work.",
-      description_zh: "向对方提出一个与其工作相关的问题。",
-      criteria: ["Ask the other person a question about their work."],
-      evidence_types: ["transcript"],
-    },
-  ],
-  mat_hotel_checkin_b1: [
-    {
-      goal_id: "mat_hotel_checkin_b1:express_checkin_reservation_status",
-      goal_version: 1,
-      description_en: "Express a check-in request and state whether you have a reservation.",
-      description_zh: "表达入住需求并说明有无预订。",
-      criteria: ["Express a check-in request.", "State whether you have a reservation."],
-      evidence_types: ["transcript"],
-    },
-    {
-      goal_id: "mat_hotel_checkin_b1:ask_checkout_time",
-      goal_version: 1,
-      description_en: "Ask for the checkout time.",
-      description_zh: "询问退房时间。",
-      criteria: ["Ask for the checkout time."],
-      evidence_types: ["transcript"],
-    },
-  ],
-  mat_restaurant_b1: [
-    {
-      goal_id: "mat_restaurant_b1:order_one_dish_or_drink",
-      goal_version: 1,
-      description_en: "Clearly order one dish or drink.",
-      description_zh: "明确点一道菜或饮品。",
-      criteria: ["Order one dish or drink clearly."],
-      evidence_types: ["transcript"],
-    },
-    {
-      goal_id: "mat_restaurant_b1:state_preference_or_no_requirements",
-      goal_version: 1,
-      description_en:
-        "State one preference or restriction, or clearly say that you have no special requirements.",
-      description_zh: "说明一项偏好或限制，或明确表示没有特殊要求。",
-      criteria: [
-        "State a preference or restriction, or explicitly say that there are no special requirements.",
-      ],
-      evidence_types: ["transcript"],
-    },
-  ],
-};
+// Versioned, public teaching fixtures come from the same checked-in catalog as the API.
+const catalog = JSON.parse(
+  readFileSync(new URL("../../../backend/data/teaching_materials.json", import.meta.url), "utf8"),
+).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+const boundMaterials = new Map(
+  catalog
+    .filter((item) => item.goals?.length && item.material_version)
+    .map((item) => [item.id, item]),
+);
+const scenarios = new Map(catalog.map((item) => [item.scenario_name, item.id]));
 
-function curriculumGoalBinding(materialId, materialVersion) {
-  return {
-    material_id: materialId,
-    material_version: materialVersion,
-    goals: PILOT_GOALS[materialId],
-  };
+function curriculumGoalBinding(id) {
+  const item = boundMaterials.get(id);
+  return { material_id: id, material_version: item.material_version, goals: item.goals };
+}
+
+function practiceRecommendations() {
+  return [...boundMaterials.values()]
+    .filter((item) => item.id.startsWith("mat_practice_"))
+    .map((item) => ({
+      scenario_name: item.scenario_name,
+      difficulty_cefr: item.difficulty_cefr,
+      category: item.category,
+      focus_skills: item.skill_tags,
+      system_prompt_template: item.document,
+      goal_binding: curriculumGoalBinding(item.id),
+    }));
 }
 
 function curriculumRecommendations(includeGoals) {
@@ -564,8 +548,8 @@ function curriculumRecommendations(includeGoals) {
   ];
   return recommendations.map(({ material_id, ...recommendation }) => ({
     ...recommendation,
-    ...(includeGoals && PILOT_GOALS[material_id]
-      ? { goal_binding: curriculumGoalBinding(material_id, 1) }
+    ...(includeGoals && boundMaterials.has(material_id)
+      ? { goal_binding: curriculumGoalBinding(material_id) }
       : {}),
   }));
 }
@@ -601,10 +585,11 @@ function validateSessionGoalBinding(body) {
   }
   if (
     typeof binding.material_id !== "string" ||
-    binding.material_version !== 1 ||
-    !Object.hasOwn(PILOT_GOALS, binding.material_id)
+    !/^mat_[a-z0-9_-]+$/.test(binding.material_id) ||
+    !Number.isInteger(binding.material_version) ||
+    binding.material_version < 1
   ) {
-    return { error: "goal_binding does not match a current goal catalog version" };
+    return { error: "Invalid goal_binding reference" };
   }
   return {
     material_id: binding.material_id,
@@ -612,20 +597,7 @@ function validateSessionGoalBinding(body) {
   };
 }
 
-const CATALOG_SCENARIOS = {
-  business_meeting_greetings: "mat_biz_greet_b1",
-  past_perfect_explanation: null,
-  th_minimal_pairs: null,
-  hotel_checkin_roleplay: "mat_hotel_checkin_b1",
-  subject_verb_agreement_drill: null,
-  restaurant_ordering: "mat_restaurant_b1",
-  advanced_articles: null,
-  business_presentation: null,
-  vowel_contrast_drill: null,
-  job_interview_simulation: null,
-};
-
-function validateScenarioOptions(body, goalBinding) {
+function validateScenarioOptions(body) {
   const level = body.speaking_difficulty;
   const name = body.scenario_name;
   if (level == null && name == null) return null;
@@ -635,14 +607,7 @@ function validateScenarioOptions(body, goalBinding) {
   if (level != null && !["basic", "intermediate", "advanced"].includes(level)) {
     return { error: "Invalid speaking_difficulty" };
   }
-  if (
-    name != null &&
-    (typeof name !== "string" ||
-      !Object.hasOwn(CATALOG_SCENARIOS, name) ||
-      (goalBinding && CATALOG_SCENARIOS[name] !== goalBinding.material_id))
-  ) {
-    return { error: "Invalid scenario_name or inconsistent goal_binding" };
-  }
+  if (name != null && typeof name !== "string") return { error: "Invalid scenario_name" };
   return {
     speaking_difficulty: level ?? "basic",
     ...(name != null ? { scenario_name: name } : {}),
@@ -1110,6 +1075,7 @@ const server = createServer(async (request, response) => {
     sessions.clear();
     analysisJobs.clear();
     sessionIdempotency.clear();
+    pendingStarts.clear();
     sessionGoalBindings.clear();
     accountDeleted = true;
     sendJson(response, 200, { status: "deleted" });
@@ -1121,6 +1087,11 @@ const server = createServer(async (request, response) => {
       "Content-Disposition": 'attachment; filename="echotalk-user-data-export.json"',
       "X-Content-Type-Options": "nosniff",
     });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/curriculum/practice") {
+    sendJson(response, 200, { recommendations: practiceRecommendations() });
     return;
   }
 
@@ -1167,18 +1138,28 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    const scenarioOptions = validateScenarioOptions(body, goalBinding);
+    const scenarioOptions = validateScenarioOptions(body);
     if (scenarioOptions?.error) {
       sendJson(response, 422, { detail: scenarioOptions.error });
       return;
     }
 
-    const idempotencyKey = request.headers["idempotency-key"];
-    const fingerprint = JSON.stringify({
-      mode: body.mode,
-      goal_binding: goalBinding,
-      ...scenarioOptions,
-    });
+    const idempotencyKey = readIdempotencyKey(request);
+    if (idempotencyKey === null) {
+      sendJson(response, 400, { detail: "Invalid Idempotency-Key" });
+      return;
+    }
+    const doc = body.doc_context;
+    const fingerprint = createHash("sha256")
+      .update(
+        JSON.stringify({
+          mode: body.mode,
+          doc_context: doc ? [doc.content_type ?? "text/markdown", doc.prompt, doc.raw_text] : null,
+          goal_binding: goalBinding,
+          ...scenarioOptions,
+        }),
+      )
+      .digest("hex");
     if (typeof idempotencyKey === "string" && sessionIdempotency.has(idempotencyKey)) {
       const existingRequest = sessionIdempotency.get(idempotencyKey);
       if (existingRequest.fingerprint !== fingerprint) {
@@ -1191,6 +1172,24 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    // As in FastAPI, validate the shape before replay and the current catalog only for new sessions.
+    if (
+      goalBinding &&
+      boundMaterials.get(goalBinding.material_id)?.material_version !== goalBinding.material_version
+    ) {
+      sendJson(response, 422, {
+        detail: "goal_binding does not match a current goal catalog version",
+      });
+      return;
+    }
+    const name = scenarioOptions?.scenario_name;
+    if (
+      name != null &&
+      (!scenarios.has(name) || (goalBinding && scenarios.get(name) !== goalBinding.material_id))
+    ) {
+      sendJson(response, 422, { detail: "Invalid scenario_name or inconsistent goal_binding" });
+      return;
+    }
     const session = createSession(typeof body.mode === "string" ? body.mode : "scenario");
     sessions.set(session.id, session);
     if (goalBinding) {
@@ -1200,6 +1199,7 @@ const server = createServer(async (request, response) => {
       });
     }
     if (typeof idempotencyKey === "string") {
+      if (request.headers["x-e2e-call-lease-mode"] !== "synthetic") pendingStarts.add(session.id);
       sessionIdempotency.set(idempotencyKey, {
         fingerprint,
         sessionId: session.id,
@@ -1227,6 +1227,7 @@ const server = createServer(async (request, response) => {
     }
     const now = Date.now();
     const reply = "Synthetic Fake API reply.";
+    pendingStarts.delete(session.id);
     session.transcripts.push(
       {
         id: ++transcriptId,
@@ -1479,7 +1480,7 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    const goals = PILOT_GOALS[binding.material_id].map((goal) => ({
+    const goals = boundMaterials.get(binding.material_id).goals.map((goal) => ({
       ...goal,
       result: "not_assessed",
     }));
@@ -1566,6 +1567,7 @@ const server = createServer(async (request, response) => {
       }
       const generation =
         lease?.state === "held" && sameOwner ? lease.generation : (lease?.generation ?? 0) + 1;
+      pendingStarts.delete(sessionId);
       const next = {
         session_id: sessionId,
         device_id: body.device_id,
@@ -1612,9 +1614,10 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (session.status !== "active") {
-      sendJson(response, 409, { detail: "Session is not active" });
+      sendJson(response, 400, { detail: "Session is not active" });
       return;
     }
+    pendingStarts.delete(session.id);
     sendJson(response, 200, { token: "e2e-fake-livekit-token", ws_url: "wss://127.0.0.1:9" });
     return;
   }
@@ -1626,7 +1629,39 @@ const server = createServer(async (request, response) => {
       sendJson(response, 404, { detail: "Session not found" });
       return;
     }
+    if (session.status !== "active") {
+      sendJson(response, 400, { detail: "Session is not active" });
+      return;
+    }
     sendJson(response, 200, { dispatched: true });
+    return;
+  }
+
+  const cancelStart = pathname.match(/^\/api\/sessions\/([^/]+)\/cancel-start$/);
+  if (method === "POST" && cancelStart) {
+    const key = readIdempotencyKey(request);
+    const session = sessions.get(cancelStart[1]);
+    if (!key) {
+      sendJson(response, 400, { detail: "Invalid Idempotency-Key" });
+    } else if (!session) {
+      sendJson(response, 404, { detail: "Session not found" });
+    } else if (sessionIdempotency.get(key)?.sessionId !== session.id) {
+      sendJson(response, 409, { detail: "Startup request does not match" });
+    } else if (session.status === "cancelled") {
+      sendJson(response, 200, session);
+    } else if (
+      session.status !== "active" ||
+      !pendingStarts.has(session.id) ||
+      session.transcripts.length ||
+      request.headers["x-e2e-call-lease-mode"] === "synthetic"
+    ) {
+      sendJson(response, 409, { detail: "Startup can no longer be cancelled" });
+    } else {
+      pendingStarts.delete(session.id);
+      session.status = "cancelled";
+      session.ended_at = new Date().toISOString();
+      sendJson(response, 200, session);
+    }
     return;
   }
 
@@ -1637,69 +1672,58 @@ const server = createServer(async (request, response) => {
       sendJson(response, 404, { detail: "Session not found" });
       return;
     }
+    if (session.status === "cancelled") {
+      sendJson(response, 400, { detail: "Session cancelled" });
+      return;
+    }
+    if (session.status === "completed") {
+      sendJson(response, 200, session);
+      return;
+    }
+    pendingStarts.delete(session.id);
     session.status = "completed";
     session.ended_at = new Date().toISOString();
-    analysisJobs.set(session.id, "pending");
+    const failed = request.headers["x-e2e-analysis-fixture"] === "failed";
+    analysisJobs.set(
+      session.id,
+      failed ? { status: "failed", attempt_count: 3 } : { status: "pending", attempt_count: 0 },
+    );
     sendJson(response, 200, session);
     return;
   }
 
-  const analysisStatusMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/analysis-status$/);
-  if (method === "GET" && analysisStatusMatch) {
-    const sessionId = analysisStatusMatch[1];
-    const queuedStatus = analysisJobs.get(sessionId);
-    const status = queuedStatus
-      ? queuedStatus
-      : sessionId.startsWith("analysis-success") || sessionId.startsWith("grammar-only")
-        ? "succeeded"
-        : sessionId.startsWith("analysis-failure")
-          ? "failed"
-          : sessionId.startsWith("analysis-unsupported")
-            ? "failed"
-            : sessionId.startsWith("analysis-pending")
-              ? "pending"
-              : sessionId.startsWith("analysis-running")
-                ? "running"
-                : undefined;
-    if (!status) {
+  const analysisMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/analysis-(status|retry)$/);
+  const retry = method === "POST" && analysisMatch?.[2] === "retry";
+  if (retry || (method === "GET" && analysisMatch?.[2] === "status")) {
+    const sessionId = analysisMatch[1];
+    const job = analysisJobs.get(sessionId) ?? analysisFixture(sessionId);
+    if (!job) {
       sendJson(response, 404, { detail: "Analysis job not found" });
       return;
     }
+    const unsupported = sessionId.startsWith("analysis-unsupported");
+    if (retry) {
+      if (job.status !== "failed" || unsupported) {
+        sendJson(response, 409, { detail: "Analysis job is not retryable" });
+        return;
+      }
+      job.status = "pending";
+      analysisJobs.set(sessionId, job);
+    }
+    const { status } = job;
     sendJson(response, 200, {
       session_id: sessionId,
-      status,
-      attempt_count: status === "failed" ? 3 : status === "pending" ? 0 : 1,
+      ...job,
       error_code:
-        status === "failed"
-          ? sessionId.startsWith("analysis-unsupported")
-            ? "analysis_unsupported"
-            : "analysis_failed"
-          : null,
-      retryable: status === "failed" && !sessionId.startsWith("analysis-unsupported"),
+        status === "failed" ? (unsupported ? "analysis_unsupported" : "analysis_failed") : null,
+      retryable: status === "failed" && !unsupported,
       started_at: status === "pending" ? null : new Date().toISOString(),
       finished_at: status === "succeeded" || status === "failed" ? new Date().toISOString() : null,
       updated_at: new Date().toISOString(),
     });
-    if (sessionId.startsWith("analysis-failure") && status === "pending") {
-      analysisJobs.set(sessionId, "succeeded");
+    if (!retry && sessionId.startsWith("analysis-failure") && status === "pending") {
+      analysisJobs.set(sessionId, { status: "succeeded", attempt_count: job.attempt_count + 1 });
     }
-    return;
-  }
-
-  const analysisRetryMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/analysis-retry$/);
-  if (method === "POST" && analysisRetryMatch) {
-    const sessionId = analysisRetryMatch[1];
-    analysisJobs.set(sessionId, "pending");
-    sendJson(response, 200, {
-      session_id: sessionId,
-      status: "pending",
-      attempt_count: 3,
-      error_code: null,
-      retryable: false,
-      started_at: null,
-      finished_at: null,
-      updated_at: new Date().toISOString(),
-    });
     return;
   }
 

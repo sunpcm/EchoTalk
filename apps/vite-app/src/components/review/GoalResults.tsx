@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import { useEffect } from "react";
-import { useSessionGoalsQuery } from "@/data/use-session-goals-query";
+import { useSessionGoalsQuery, type SessionGoalsQueryView } from "@/data/use-session-goals-query";
+import { historyZh } from "@/i18n/history-zh";
 import { zhCN } from "@/i18n/zh-CN";
-import type { SessionGoalResultStatus } from "@/lib/api";
+import type { SessionGoalResultStatus, SessionGoalsResponse } from "@/lib/api";
 
 const t = zhCN.sessionGoals;
 
@@ -27,18 +28,27 @@ export interface GoalResultsProps {
 
 export function GoalResults({ sessionId, onPracticeAchieved }: GoalResultsProps) {
   const query = useSessionGoalsQuery(sessionId);
-  const achieved =
-    query.data?.session_id === sessionId &&
-    query.data?.execution?.status === "succeeded" &&
-    query.data.material_id?.startsWith("mat_practice_") &&
-    query.data.goals.some((goal) => goal.result === "achieved");
+  const achieved = isPracticeAchieved(query.data, sessionId);
   useEffect(() => {
     // Analysis and the goal worker can finish in either order.
     if (achieved) onPracticeAchieved?.();
   }, [achieved, onPracticeAchieved, sessionId]);
+  return sessionId ? <GoalResultsView query={query} /> : null;
+}
 
-  if (!sessionId) return null;
+export function isPracticeAchieved(data: SessionGoalsResponse | null, sessionId: string | null) {
+  return Boolean(
+    data &&
+    data.session_id === sessionId &&
+    data.execution?.status === "succeeded" &&
+    data.material_id?.startsWith("mat_practice_") &&
+    data.goals.some((goal) => goal.result === "achieved"),
+  );
+}
 
+type GoalView = Pick<SessionGoalsQueryView, "data" | "errorKind" | "errorStatus" | "retry">;
+
+export function GoalResultsView({ query }: { query: GoalView }) {
   const frame = (children: ReactNode) => (
     <section
       data-testid="goal-results"
@@ -118,6 +128,10 @@ export function GoalResults({ sessionId, onPracticeAchieved }: GoalResultsProps)
         <p className="text-text-muted">{`${t.unknown} ${summary.unknown}`}</p>
         <p className="text-text-muted">{`${t.notAssessed} ${summary.not_assessed}`}</p>
       </div>
+      {response.material_id?.startsWith("mat_practice_") &&
+        response.goals.some((goal) => goal.result === "unknown") && (
+          <p className="text-text-muted text-sm">{historyZh.limited}</p>
+        )}
       <ul className="practice-journal__goal-list">
         {response.goals.map((goal) => {
           if (goal.result === null) return null;

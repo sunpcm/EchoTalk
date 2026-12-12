@@ -129,6 +129,13 @@ export function getRecommendedCurriculum(
   });
 }
 
+/** 自选目录与个性化推荐分开加载，沿用完整材料和目标预览。 */
+export function getPracticeCurriculum(
+  options?: ApiRequestOptions,
+): Promise<Pick<CurriculumNextResponse, "recommendations">> {
+  return request("/curriculum/practice", { signal: options?.signal, cache: "no-store" });
+}
+
 /** 七天语法聚合严格绑定本次请求的当地日期、时区与固定 Top 3 契约。 */
 export function parseWeeklyGrammarSummary(
   data: unknown,

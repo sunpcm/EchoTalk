@@ -91,7 +91,7 @@ async def test_non_sensitive_update_does_not_decrypt_corrupted_keys(
 
     # 如果调用了解密，抛出解密损坏异常
     with patch(
-        "routers.user.decrypt_api_key",
+        "services.user_settings_service.decrypt_api_key",
         side_effect=ValueError("Corrupted key payload"),
     ) as mock_decrypt:
         async with AsyncClient(
@@ -131,7 +131,7 @@ async def test_empty_update_does_not_decrypt_or_validate(mock_db_with_settings):
     app.dependency_overrides[get_db] = lambda: mock_db
 
     with (
-        patch("routers.user.decrypt_api_key") as mock_decrypt,
+        patch("services.user_settings_service.decrypt_api_key") as mock_decrypt,
         patch(
             "routers.user.ProviderValidationService.validate_stt_key",
             new_callable=AsyncMock,
@@ -164,7 +164,7 @@ async def test_same_provider_resubmission_does_not_decrypt_or_revalidate(
     app.dependency_overrides[get_db] = lambda: mock_db
 
     with (
-        patch("routers.user.decrypt_api_key") as mock_decrypt,
+        patch("services.user_settings_service.decrypt_api_key") as mock_decrypt,
         patch(
             "routers.user.ProviderValidationService.validate_stt_key",
             new_callable=AsyncMock,
@@ -210,7 +210,7 @@ async def test_explicit_new_key_does_not_decrypt_own_or_other_roles_old_keys(
 
     with (
         patch(
-            "routers.user.decrypt_api_key",
+            "services.user_settings_service.decrypt_api_key",
             side_effect=ValueError("Should never decrypt"),
         ) as mock_decrypt,
         patch(
@@ -283,7 +283,9 @@ async def test_provider_change_requires_explicit_key_before_any_io(
     else:
         body["llm_key"] = "fresh"
     with (
-        patch("routers.user.decrypt_api_key", side_effect=AssertionError) as decrypt,
+        patch(
+            "services.user_settings_service.decrypt_api_key", side_effect=AssertionError
+        ) as decrypt,
         patch(
             "routers.user.encrypt_api_key",
             return_value=EncryptedCredential("new-cipher", "v2"),

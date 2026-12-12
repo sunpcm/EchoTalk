@@ -4,6 +4,7 @@
  */
 
 import {
+  cancelSessionStart,
   createSession,
   getSessionDetail,
   getSessionToken,
@@ -22,7 +23,7 @@ import {
   subscribeAuthSnapshot,
   type AuthPrincipal,
 } from "@/lib/auth";
-import { createLifecycleAdapter, detectPlatform, type LifecycleAdapter } from "@/platform";
+import { createLifecycleAdapter, detectPlatform } from "@/platform";
 import { zhCN } from "@/i18n/zh-CN";
 import {
   canStartConversationSession,
@@ -40,7 +41,15 @@ import {
 } from "./conversationState";
 
 import { classifyPracticeReadiness, type PracticeReadinessIssue } from "@/lib/practiceReadiness";
-import { createConversationStartup, type ActiveStartupTracker } from "./conversationStartup";
+import {
+  createConversationStartup,
+  type ActiveStartupTracker,
+  type StartupPorts,
+} from "./conversationStartup";
+
+import { beginStartupLifecycle, matchesOrigin } from "./conversationStartupLifecycle";
+import { createSessionEnds } from "./conversationEnds";
+import { createStartupHistory, fingerprint, type StartupNotice } from "./conversationRetry";
 
 export type { ConnectionState } from "./conversationState";
 
@@ -132,6 +141,15 @@ export interface ConversationSlice {
     docContext?: DocContext,
     speakingDifficulty?: SpeakingDifficulty,
   ) => Promise<void>;
+  readonly sessionEnds: ReturnType<typeof createSessionEnds>;
+  startupNotice: StartupNotice | null;
+  isRetryBlocked: (notice: StartupNotice) => boolean;
+  canInspectStartup: (notice: StartupNotice) => boolean;
+  repeatStartup: (
+    notice: StartupNotice,
+    action: "retry" | "new",
+    doc?: DocContext,
+  ) => Promise<boolean>;
   /** 恢复已有会话：独立校验 -> 能力检查 -> 会话详情 -> 健康检查 -> 获取令牌 */
   resumeSession: (
     sessionId: string,
@@ -284,11 +302,25 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
 ): ConversationSlice {
   let currentStartupTracker: ActiveStartupTracker | null = null;
 
+  const auth: StartupPorts["auth"] = {
+    getAuthSnapshot: () => getAuthSnapshot(),
+    getAuthRevision: () => getAuthRevision(),
+    arePrincipalsEqual: (left, right) => arePrincipalsEqual(left, right),
+    subscribeAuthSnapshot: (listener) => subscribeAuthSnapshot(listener),
+  };
+  const sessionEnds = createSessionEnds();
+  const history = createStartupHistory(auth, () => {
+    if (get().startupNotice) set({ startupNotice: null });
+  });
+
   const setSession = (
     event: ConversationSessionEvent,
     extra: (state: ConversationSlice) => object = () => ({}),
   ): void => {
+    if (event.type === "credentials_ready") history.clear();
     set((state) => ({
+      ...(event.type === "reset" ? { startupNotice: history.notice() } : {}),
+      ...(event.type === "credentials_ready" ? { startupNotice: null } : {}),
       ...reduceStoreSession(state._sessionState, event),
       ...(clearsSessionPresentation(event) ? { sessionPresentation: null } : {}),
       ...extra(state),
@@ -303,14 +335,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
   const watchReadinessAuth = (principal: AuthPrincipal, revision: number, gen: number): void => {
     if (get().sessionGen !== gen) return;
     clearReadinessWatch();
-    const stillCurrent = (): boolean => {
-      const snapshot = getAuthSnapshot();
-      return (
-        snapshot.state === "authenticated" &&
-        arePrincipalsEqual(snapshot.principal, principal) &&
-        getAuthRevision() === revision
-      );
-    };
+    const stillCurrent = () => matchesOrigin(auth, { principal, revision });
     if (!stillCurrent()) {
       get().reset();
       return;
@@ -322,7 +347,8 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
     else unsubscribe();
   };
 
-  const runStartup = createConversationStartup({
+  const ports: StartupPorts = {
+    history,
     get,
     readStartSelection: (mode) => {
       const selectedScenario = get().selectedScenario;
@@ -347,34 +373,37 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
     },
     clearReadinessWatch: () => clearReadinessWatch(),
     watchReadinessAuth: (principal, revision, gen) => watchReadinessAuth(principal, revision, gen),
-    auth: {
-      getAuthSnapshot: () => getAuthSnapshot(),
-      getAuthRevision: () => getAuthRevision(),
-      arePrincipalsEqual: (left, right) => arePrincipalsEqual(left, right),
-      subscribeAuthSnapshot: (listener) => subscribeAuthSnapshot(listener),
-    },
+    auth,
     getLifecycleOptions: () => null,
     createLifecycleAdapter: (options) => createLifecycleAdapter(options),
     isNativeIos: () => isNativeIos(),
     api: {
       getCallCapabilities: () => getCallCapabilities(),
       checkHealthReady: () => checkHealthReady(),
-      createSession: (mode, docContext, options) =>
-        options === undefined
-          ? createSession(mode, docContext)
-          : createSession(mode, docContext, options),
-      getSessionToken: (sessionId) => getSessionToken(sessionId),
-      endSession: (sessionId) => apiEndSession(sessionId),
+      createSession: (mode, docContext, options) => createSession(mode, docContext, options),
+      getSessionToken: (...args) => getSessionToken(...args),
+      cancelSessionStart: (id, key, options) => cancelSessionStart(id, key, options),
     },
     beginConnectingPatch: () => coordinator.beginConnectingPatch(),
     startupClosedPatch: () => coordinator.startupClosedPatch(),
     classifyPracticeReadiness: (error) => classifyPracticeReadiness(error),
     resolveStartErrorMessage: (error) => resolveStartErrorMessage(error),
     messages: () => zhCN.conversation,
-  });
+  };
+  const runStartup = createConversationStartup(ports);
 
   return {
     sessionGen: 0,
+    sessionEnds,
+    startupNotice: null,
+    isRetryBlocked: (notice) => {
+      const intent = history.lookup(notice);
+      return !!intent && sessionEnds.blocked(intent.origin, intent.sessionId);
+    },
+    canInspectStartup: (notice) =>
+      get().startupNotice === notice &&
+      !!history.lookup(notice) &&
+      canStartConversationSession(get()._sessionState),
     _sessionState: createIdleConversationSessionState(),
     connectionState: "idle",
     sessionId: null,
@@ -426,10 +455,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       if (!isConnectingOrActiveConversationSession(state._sessionState)) {
         return;
       }
-      if (currentStartupTracker) {
-        currentStartupTracker.cleanup();
-        currentStartupTracker = null;
-      }
+      currentStartupTracker?.cleanup();
       setSession({ type: "fail_connection" }, () => ({
         error: null,
       }));
@@ -438,6 +464,45 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
     startSession: async (mode, docContext, speakingDifficulty) => {
       if (get().recheckingReadiness) get().reset();
       await runStartup(mode, docContext, false, speakingDifficulty);
+    },
+    repeatStartup: async (notice, action, doc) => {
+      const intent = history.lookup(notice);
+      if (
+        !intent ||
+        get().startupNotice !== notice ||
+        !canStartConversationSession(get()._sessionState)
+      )
+        return false;
+      if (
+        action === "retry" &&
+        (notice.outcome !== "unknown" || sessionEnds.blocked(intent.origin, intent.sessionId))
+      )
+        return false;
+      const document = doc ? { ...doc } : undefined;
+      if (!!document !== !!intent.documentHash) return false;
+      const replay = action === "retry" ? sessionEnds.watchReplay(intent.origin) : null;
+      try {
+        if (document && intent.documentHash) {
+          const gen = get().sessionGen;
+          const [expected, actual] = await Promise.all([
+            intent.documentHash,
+            fingerprint(document),
+          ]);
+          if (
+            !expected ||
+            expected !== actual ||
+            get().sessionGen !== gen ||
+            history.lookup(notice) !== intent ||
+            get().startupNotice !== notice ||
+            replay?.blocked(intent.sessionId)
+          )
+            return false;
+        }
+        await runStartup(intent.mode, document, false, intent.difficulty, intent, replay?.blocked);
+        return true;
+      } finally {
+        replay?.stop();
+      }
     },
     recheckReadiness: async () => {
       if (!get().readinessIssue || get().recheckingReadiness) return;
@@ -466,292 +531,23 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       if (!isValidOrigin(origin)) return false;
 
       // 4. 独立校验 origin 与当前认证快照及 revision 严格一致
-      const authSnapshot = getAuthSnapshot();
-      if (
-        authSnapshot.state !== "authenticated" ||
-        !authSnapshot.principal ||
-        !arePrincipalsEqual(authSnapshot.principal, origin.principal) ||
-        getAuthRevision() !== origin.revision
-      ) {
+      if (!matchesOrigin(auth, origin) || sessionEnds.isEnding({ ...origin, sessionId }))
         return false;
-      }
-
       if (get().recheckingReadiness) get().reset();
 
       const startRevision = origin.revision;
-      const startPrincipal = origin.principal;
-      const targetGen = get().sessionGen + 1;
-      const resetResume = (error: string | null): void => {
-        setSession({ type: "reset" }, () => ({
-          sessionGen: targetGen + 1,
-          ...coordinator.startupClosedPatch(),
-          error,
-        }));
-      };
-      const releaseResume = (error: string | null): void => {
-        setSession({ type: "reset" }, () => ({
-          ...coordinator.startupClosedPatch(),
-          error,
-        }));
-      };
-
-      clearReadinessWatch();
-
-      // 5. 先保留共享去重槽位并递增代际，防双击/同步 store 订阅者重入或 addListener 同步重入
-      setSession({ type: "begin_checking" }, () => ({
-        sessionGen: targetGen,
-        error: null,
-        readinessIssue: null,
-        readinessNotice: false,
-        recheckingReadiness: false,
-      }));
-
-      // 写后立即复核同步订阅者通知是否已取消或改变认证（START-01/02）
-      if (get().sessionGen !== targetGen) {
-        return false;
-      }
-      const postSetSnap = getAuthSnapshot();
-      if (
-        postSetSnap.state !== "authenticated" ||
-        !postSetSnap.principal ||
-        !arePrincipalsEqual(postSetSnap.principal, startPrincipal) ||
-        getAuthRevision() !== startRevision
-      ) {
-        resetResume(null);
-        return false;
-      }
-
-      // 清理先前可能遗留的 tracker
-      if (currentStartupTracker) {
-        currentStartupTracker.cleanup();
-        currentStartupTracker = null;
-      }
-
-      let lifecycleAdapter: LifecycleAdapter;
-      try {
-        lifecycleAdapter = createLifecycleAdapter();
-      } catch {
-        if (get().sessionGen === targetGen) {
-          resetResume(zhCN.conversation.lifecycleUnavailable);
-        }
-        return false;
-      }
-
-      // 复核在 createLifecycleAdapter / addListener 同步执行期间是否发生取消、换号或新意图
-      if (get().sessionGen !== targetGen) {
-        lifecycleAdapter.dispose();
-        return false;
-      }
-      const postAdapterSnap = getAuthSnapshot();
-      if (
-        postAdapterSnap.state !== "authenticated" ||
-        !postAdapterSnap.principal ||
-        !arePrincipalsEqual(postAdapterSnap.principal, startPrincipal) ||
-        getAuthRevision() !== startRevision
-      ) {
-        lifecycleAdapter.dispose();
-        resetResume(null);
-        return false;
-      }
-
-      let isReady = false;
-      let timeoutId: ReturnType<typeof setTimeout> | null = null;
-      let unsubscribeAuth: () => void = () => {};
-      let unsubscribeLifecycle: () => void = () => {};
-
-      const tracker: ActiveStartupTracker = {
-        gen: targetGen,
+      const startPrincipal = { ...origin.principal };
+      const lifecycle = beginStartupLifecycle(ports, {
         principal: startPrincipal,
         revision: startRevision,
-        adapter: lifecycleAdapter,
-        isDisposed: false,
-        cleanup: () => {
-          if (tracker.isDisposed) return;
-          tracker.isDisposed = true;
-          if (timeoutId !== null) {
-            clearTimeout(timeoutId);
-            timeoutId = null;
-          }
-          unsubscribeAuth();
-          unsubscribeLifecycle();
-          try {
-            lifecycleAdapter.dispose();
-          } catch {
-            // swallow
-          }
-          if (currentStartupTracker === tracker) {
-            currentStartupTracker = null;
-          }
-        },
-      };
-      currentStartupTracker = tracker;
-
-      unsubscribeAuth = subscribeAuthSnapshot((nextSnapshot) => {
-        if (get().sessionGen !== targetGen || tracker.isDisposed) {
-          tracker.cleanup();
-          return;
-        }
-        const state = get();
-        const isStarting = isStartingConversationSession(state._sessionState);
-        if (!isStarting) {
-          return;
-        }
-
-        const currentRev = getAuthRevision();
-        const isStillValid =
-          nextSnapshot.state === "authenticated" &&
-          nextSnapshot.principal !== null &&
-          arePrincipalsEqual(nextSnapshot.principal, startPrincipal) &&
-          currentRev === startRevision;
-
-        if (!isStillValid) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(null);
-          }
-        }
       });
-
-      unsubscribeLifecycle = lifecycleAdapter.subscribe((event) => {
-        if (get().sessionGen !== targetGen || tracker.isDisposed) {
-          tracker.cleanup();
-          return;
-        }
-        const state = get();
-        const isStarting = isStartingConversationSession(state._sessionState);
-        if (!isStarting) {
-          return;
-        }
-        const shouldCancel =
-          event.type === "suspend" ||
-          event.snapshot.online === false ||
-          (isReady && event.snapshot.visibility === "hidden");
-        if (shouldCancel) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(null);
-          }
-        }
-      });
-
-      const isGenCurrent = (): boolean => get().sessionGen === targetGen && !tracker.isDisposed;
-      const isAuthCurrent = (): boolean => {
-        const currentSnap = getAuthSnapshot();
-        if (currentSnap.state !== "authenticated" || !currentSnap.principal) return false;
-        if (!arePrincipalsEqual(currentSnap.principal, startPrincipal)) return false;
-        if (getAuthRevision() !== startRevision) return false;
-        return true;
+      if (!lifecycle) return false;
+      const { targetGen, checkOrRelease, finish, nativeReady } = lifecycle;
+      if (nativeReady) await nativeReady;
+      const releaseResume = (error: string) => {
+        if (!finish()) return;
+        setSession({ type: "reset" }, () => ({ ...coordinator.startupClosedPatch(), error }));
       };
-      const isLifecycleCurrent = (): boolean => {
-        const lifeSnap = lifecycleAdapter.getSnapshot();
-        if (lifeSnap.visibility === "hidden" || lifeSnap.online === false) return false;
-        return true;
-      };
-
-      const checkOrRelease = (customError?: string | null): boolean => {
-        if (!isGenCurrent()) {
-          tracker.cleanup();
-          return false;
-        }
-        if (!isAuthCurrent()) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(customError !== undefined ? customError : null);
-          }
-          return false;
-        }
-        if (!isLifecycleCurrent()) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(
-              customError !== undefined ? customError : zhCN.conversation.lifecycleUnavailable,
-            );
-          }
-          return false;
-        }
-        return true;
-      };
-
-      // 复核在订阅建立过程中是否有变动（原生环境在就绪前处于 pending，不得在此阶段按未就绪快照拒绝）
-      if (!isGenCurrent()) {
-        tracker.cleanup();
-        return false;
-      }
-      if (!isAuthCurrent()) {
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          resetResume(null);
-        }
-        return false;
-      }
-
-      if (isNativeIos()) {
-        // 原生环境：等待原生就绪门禁，最多 10 秒超时
-        let timedOut = false;
-        let readyFailed = false;
-        const timeoutPromise = new Promise<void>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            timedOut = true;
-            reject(new Error("LIFECYCLE_TIMEOUT"));
-          }, 10000);
-        });
-
-        try {
-          await Promise.race([lifecycleAdapter.whenReady(), timeoutPromise]);
-        } catch {
-          // 超时或原生就绪抛错
-          readyFailed = true;
-        } finally {
-          if (timeoutId !== null) {
-            clearTimeout(timeoutId);
-            timeoutId = null;
-          }
-        }
-
-        if (!isGenCurrent()) {
-          tracker.cleanup();
-          return false;
-        }
-
-        if (!isAuthCurrent()) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(null);
-          }
-          return false;
-        }
-
-        // 真正就绪后核验原生状态与在线提示
-        if (timedOut || readyFailed || !isLifecycleCurrent()) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(zhCN.conversation.lifecycleUnavailable);
-          }
-          return false;
-        }
-        isReady = true;
-      } else {
-        // Web 环境：立即就绪，检查初始显式 hidden / offline
-        if (!isGenCurrent()) {
-          tracker.cleanup();
-          return false;
-        }
-        if (!isAuthCurrent()) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(null);
-          }
-          return false;
-        }
-        if (!isLifecycleCurrent()) {
-          tracker.cleanup();
-          if (get().sessionGen === targetGen) {
-            resetResume(zhCN.conversation.lifecycleUnavailable);
-          }
-          return false;
-        }
-        isReady = true;
-      }
 
       // Step 1: getCallCapabilities
       if (!checkOrRelease()) return false;
@@ -761,20 +557,14 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       } catch {
         if (!checkOrRelease()) return false;
         console.error("Call capabilities check failed:");
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          releaseResume(zhCN.conversation.capabilitiesFailed);
-        }
+        releaseResume(zhCN.conversation.capabilitiesFailed);
         return false;
       }
 
       if (!checkOrRelease()) return false;
 
       if (capabilities.call_lease_mode !== "disabled") {
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          releaseResume(zhCN.conversation.capabilitiesUnsupported);
-        }
+        releaseResume(zhCN.conversation.capabilitiesUnsupported);
         return false;
       }
 
@@ -786,10 +576,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       } catch {
         if (!checkOrRelease()) return false;
         console.error("Get session detail failed:");
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          releaseResume(zhCN.activeSessions.resumeError);
-        }
+        releaseResume(zhCN.activeSessions.resumeError);
         return false;
       }
 
@@ -806,10 +593,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
         sessionDetail.ended_at === null;
 
       if (!isValidDetail) {
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          releaseResume(zhCN.activeSessions.resumeError);
-        }
+        releaseResume(zhCN.activeSessions.resumeError);
         return false;
       }
 
@@ -819,8 +603,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
         await checkHealthReady();
       } catch (err) {
         if (!checkOrRelease()) return false;
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
+        if (finish()) {
           const issue = classifyPracticeReadiness(err);
           setSession({ type: "reset" }, () => ({
             ...coordinator.startupClosedPatch(),
@@ -842,10 +625,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       } catch {
         if (!checkOrRelease()) return false;
         console.error("Get session token failed:");
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          releaseResume(zhCN.activeSessions.resumeError);
-        }
+        releaseResume(zhCN.activeSessions.resumeError);
         return false;
       }
 
@@ -861,17 +641,14 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
         tokenRes.ws_url.trim() !== "";
 
       if (!isValidToken) {
-        tracker.cleanup();
-        if (get().sessionGen === targetGen) {
-          releaseResume(zhCN.activeSessions.resumeError);
-        }
+        releaseResume(zhCN.activeSessions.resumeError);
         return false;
       }
 
       if (!checkOrRelease()) return false;
 
       // Step 5: 有效 Token 完成后与外壳补丁一次提交全部凭据与连接状态
-      tracker.cleanup();
+      if (!finish()) return false;
       const resumedStartedAt =
         typeof sessionDetail.started_at === "string" ? sessionDetail.started_at : null;
       const resumedMode = typeof sessionDetail.mode === "string" ? sessionDetail.mode : null;
@@ -898,11 +675,14 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
     },
 
     endSession: async () => {
-      if (currentStartupTracker) {
-        currentStartupTracker.cleanup();
-        currentStartupTracker = null;
-      }
       const state = get();
+      currentStartupTracker?.cleanup();
+      if (state.sessionGen !== get().sessionGen) return;
+      // 已知 ID 仍不代表入会。显式取消也不能在取令牌或取消请求在途时写入完成记录。
+      if (state._sessionState.phase === "fetching_token") {
+        state.resetWithShellCoordination(coordinator.startupClosedPatch());
+        return;
+      }
       // 1. 同一在途结束去重
       if (state._sessionState.phase === "ending") {
         return;
@@ -988,10 +768,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
         return false;
       }
 
-      if (currentStartupTracker) {
-        currentStartupTracker.cleanup();
-        currentStartupTracker = null;
-      }
+      currentStartupTracker?.cleanup();
 
       let accepted = false;
       set((state) => {
@@ -1012,10 +789,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
 
     reset: () => {
       clearReadinessWatch();
-      if (currentStartupTracker) {
-        currentStartupTracker.cleanup();
-        currentStartupTracker = null;
-      }
+      currentStartupTracker?.cleanup();
       setSession({ type: "reset" }, (state) => ({
         sessionGen: state.sessionGen + 1,
         error: null,
@@ -1030,10 +804,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
 
     resetWithShellCoordination: (patch) => {
       clearReadinessWatch();
-      if (currentStartupTracker) {
-        currentStartupTracker.cleanup();
-        currentStartupTracker = null;
-      }
+      currentStartupTracker?.cleanup();
       setSession({ type: "reset" }, (state) => ({
         sessionGen: state.sessionGen + 1,
         ...patch,

@@ -135,9 +135,7 @@ export interface paths {
     put?: never;
     /**
      * Send Message
-     * @description 发送消息并获取 AI 回复。
-     *
-     *     流程：保存用户消息 → 加载历史 → 调用 LLM → 保存 AI 回复 → 返回。
+     * @description 读取历史后生成回复，确认会话仍可写再原子保存本轮对话。
      */
     post: operations["send_message_api_conversation_chat_post"];
     delete?: never;
@@ -163,6 +161,26 @@ export interface paths {
      *     3. 为每条语料构建 system_prompt_template，返回推荐列表
      */
     get: operations["get_next_curriculum_api_curriculum_next_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/curriculum/practice": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Practice Curriculum
+     * @description 登录后可直接选课，不读取或更新个人知识状态。
+     */
+    get: operations["get_practice_curriculum_api_curriculum_practice_get"];
     put?: never;
     post?: never;
     delete?: never;
@@ -436,6 +454,26 @@ export interface paths {
      * @description 释放通话租约。
      */
     post: operations["release_session_call_lease_api_sessions__session_id__call_release_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/sessions/{session_id}/cancel-start": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Session Start
+     * @description 只取消本次创建且尚未签发令牌、未占用、无转录的会话。
+     */
+    post: operations["cancel_session_start_api_sessions__session_id__cancel_start_post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -846,6 +884,14 @@ export interface components {
       weakest_skill: string;
       /** Weakest Skill Mastery */
       weakest_skill_mastery: number;
+    };
+    /**
+     * CurriculumPracticeResponse
+     * @description 按目录顺序展示可自选的版本化专项。
+     */
+    CurriculumPracticeResponse: {
+      /** Recommendations */
+      recommendations: components["schemas"]["CurriculumRecommendation"][];
     };
     /**
      * CurriculumRecommendation
@@ -2241,6 +2287,37 @@ export interface operations {
       };
     };
   };
+  get_practice_curriculum_api_curriculum_practice_get: {
+    parameters: {
+      query?: never;
+      header?: {
+        authorization?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CurriculumPracticeResponse"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   health_check_api_health_get: {
     parameters: {
       query?: never;
@@ -2697,6 +2774,61 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["CallReleaseResponse"];
         };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  cancel_session_start_api_sessions__session_id__cancel_start_post: {
+    parameters: {
+      query?: never;
+      header: {
+        authorization?: string | null;
+        "Idempotency-Key": string;
+      };
+      path: {
+        session_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SessionResponse"];
+        };
+      };
+      /** @description 创建键缺失或格式错误 */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description 找不到本人的会话 */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description 创建键不匹配或无法确认会话尚未接通 */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Validation Error */
       422: {

@@ -3,12 +3,16 @@ import { createDashboardProgress, DashboardProgress } from "@/data/dashboard-pro
 import { useConversationStore } from "@/store/conversation";
 import { isStartingConversationSession } from "@/store/conversationState";
 import { useAppStore } from "@/store/appStore";
+import { subscribeAuthSnapshot } from "@/lib/auth";
+import { captureAuthIdentity, isAuthIdentityCurrent } from "./activeSessions/shared";
 import { useAssessmentStore } from "@/store/assessment";
 import { RecommendedScenarios } from "./RecommendedScenarios";
+import { HistoryJournals } from "@/components/review/HistoryJournals";
 import { DailyProgress } from "./DailyProgress";
 import { WeeklyProgress } from "./WeeklyProgress";
 import { WeeklyGrammar } from "./WeeklyGrammar";
 import { SkillTree } from "@/components/shared/SkillTree";
+import { StartupRetry } from "./StartupRetry";
 import { ActiveSessions } from "./ActiveSessions";
 import { zhCN } from "@/i18n/zh-CN";
 
@@ -36,6 +40,7 @@ export function Dashboard({
 function DashboardContent({ onOpenSettings }: { onOpenSettings: () => void }) {
   const knowledgeStates = useAssessmentStore((s) => s.knowledgeStates);
   const fetchKnowledgeStates = useAssessmentStore((s) => s.fetchKnowledgeStates);
+  const refreshPracticeSkills = useAssessmentStore((s) => s.refreshPracticeSkills);
   const starting = useConversationStore(isStartingConversationSession);
   const sessionGen = useConversationStore((s) => s.sessionGen);
   const error = useConversationStore((s) => s.error);
@@ -45,8 +50,37 @@ function DashboardContent({ onOpenSettings }: { onOpenSettings: () => void }) {
   const recheckReadiness = useConversationStore((s) => s.recheckReadiness);
 
   useEffect(() => {
-    void fetchKnowledgeStates();
-  }, [fetchKnowledgeStates]);
+    if (starting) return;
+    let controller: AbortController | undefined;
+    let identity = captureAuthIdentity();
+    const read = () => {
+      const origin = identity;
+      if (!origin) return;
+      const current = () => {
+        const state = useAppStore.getState();
+        return (
+          state.appView === "dashboard" &&
+          state.sessionGen === sessionGen &&
+          !isStartingConversationSession(state) &&
+          isAuthIdentityCurrent(origin)
+        );
+      };
+      controller = new AbortController();
+      void fetchKnowledgeStates(current, controller.signal);
+    };
+    const unsubscribe = subscribeAuthSnapshot(() => {
+      if (identity && isAuthIdentityCurrent(identity)) return;
+      controller?.abort();
+      identity = captureAuthIdentity();
+      useAssessmentStore.setState({ knowledgeStates: [] });
+      read();
+    });
+    read();
+    return () => {
+      unsubscribe();
+      controller?.abort();
+    };
+  }, [fetchKnowledgeStates, sessionGen, starting]);
 
   return (
     <div className="journal-home">
@@ -138,6 +172,7 @@ function DashboardContent({ onOpenSettings }: { onOpenSettings: () => void }) {
         </p>
       )}
 
+      <StartupRetry />
       {/* Recommended Scenarios */}
       <RecommendedScenarios />
 
@@ -182,10 +217,10 @@ function DashboardContent({ onOpenSettings }: { onOpenSettings: () => void }) {
         </button>
       </section>
 
-      {/* Daily Progress */}
-      <DailyProgress />
-
-      <WeeklyProgress />
+      <HistoryJournals refreshPracticeSkills={refreshPracticeSkills}>
+        <DailyProgress />
+        <WeeklyProgress />
+      </HistoryJournals>
 
       <WeeklyGrammar />
 

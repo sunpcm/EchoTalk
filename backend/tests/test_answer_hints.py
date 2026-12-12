@@ -124,10 +124,9 @@ async def test_real_sync_segment_and_commit_before_paid_request():
         json.loads(await service.rpc(_request("No matching dialogue")))["status"]
         == "none"
     )
-    assert (
-        json.loads(await service.rpc(_request(question, caller="other")))["status"]
-        == "unavailable"
-    )
+    denied = json.loads(await service.rpc(_request(question, caller="other")))
+    assert denied["status"] == "unavailable"
+    assert denied["retryable"] is False
     assert (
         json.loads(await service.rpc(_request(question, difficulty="advanced")))[
             "status"
@@ -287,8 +286,10 @@ async def test_failed_provider_is_bounded_retryable_and_redacted(bad_output, cap
     factory = MagicMock(side_effect=[first, second])
     service = _service(factory)
     await _publish(service, "What would you do?")
-    for _ in range(3):
-        response = json.loads(await service.rpc(_request("What would you do?")))
+    for index, retryable in enumerate((True, False, False)):
+        request = _request("What would you do?", turn_id=f"SG_{index}")
+        response = json.loads(await service.rpc(request))
+        assert response["retryable"] is retryable
         assert response["status"] == "unavailable"
         assert response["hints"] == []
     assert factory.call_count == 2
@@ -488,3 +489,52 @@ async def test_actual_entrypoint_rpc_uses_same_config_but_isolated_llm(custom):
             RPC_METHOD
         )
         sink.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+async def test_cleanup_does_not_spend_next_turn_attempts(retry_succeeds):
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_close():
+        closing.set()
+        await release.wait()
+
+    old = _provider(FakeStream(wait=asyncio.Event()))
+    old.aclose.side_effect = delayed_close
+    first = _provider(FakeStream(output=RuntimeError()))
+    retry = _provider(FakeStream() if retry_succeeds else FakeStream(output="invalid"))
+    factory = MagicMock(side_effect=[old, first, retry])
+    service = _service(factory)
+    async with asyncio.timeout(3):
+        await _publish(service, "Old question?")
+        task = asyncio.create_task(service.rpc(_request("Old question?")))
+        await old.chat.return_value.entered.wait()
+        question = "What is new?"
+        await _publish(service, question, item_id="assistant-2")
+        await closing.wait()
+        for _ in range(2):
+            blocked = json.loads(await service.rpc(_request(question)))
+            assert blocked == {
+                "turn_id": "SG_example",
+                "status": "unavailable",
+                "hints": [],
+                "retryable": True,
+                "waiting_for_close": True,
+            }
+        factory.assert_called_once()
+        release.set()
+        assert json.loads(await task)["status"] == "none"
+        failed = json.loads(await service.rpc(_request(question)))
+        assert failed["status"] == "unavailable" and failed["retryable"] is True
+        assert "waiting_for_close" not in failed
+        assert factory.call_count == 2
+        for turn_id in ("SG_retry", "SG_replay"):
+            result = json.loads(await service.rpc(_request(question, turn_id)))
+            assert result["status"] == ("ready" if retry_succeeds else "unavailable")
+            if not retry_succeeds:
+                assert result["retryable"] is False
+            assert "waiting_for_close" not in result
+        assert factory.call_count == 3
+        await service.close()

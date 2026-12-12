@@ -75,6 +75,38 @@ describe("assessment store", () => {
     expect(useAssessmentStore.getState().knowledgeStates).toEqual([skill]);
   });
 
+  it.each(["cancelled", "failed"])(
+    "keeps a valid dashboard read when the journal refresh is %s",
+    async (outcome) => {
+      const skill: api.KnowledgeStateResponse = {
+        skill_id: "verb_tense_past",
+        skill_category: "grammar",
+        skill_name: "Past",
+        practice_successes: 1,
+        correction_count: 0,
+      };
+      let finishHome!: (rows: api.KnowledgeStateResponse[]) => void;
+      const reads = vi.mocked(api.getKnowledgeStates).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishHome = resolve;
+        }),
+      );
+      const store = useAssessmentStore.getState();
+      const home = store.fetchKnowledgeStates();
+      if (outcome === "failed") reads.mockRejectedValueOnce(new api.ApiError(503, "unavailable"));
+      else reads.mockResolvedValueOnce([{ ...skill, practice_successes: 99 }]);
+      const controller = new AbortController();
+      const journal = store.fetchKnowledgeStates(() => true, controller.signal);
+      if (outcome === "cancelled") controller.abort();
+      await journal;
+      expect(useAssessmentStore.getState().knowledgeStates).toEqual([]);
+      finishHome([skill]);
+      await home;
+      expect(useAssessmentStore.getState().knowledgeStates).toEqual([skill]);
+      expect(reads).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("loads result resources in parallel after the job succeeds", async () => {
     const assessment = {
       id: "assessment-1",

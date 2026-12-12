@@ -5,7 +5,7 @@ import uuid
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import lazyload, selectinload
 
 from models.session import Session, SessionStatus
 from models.user import SubscriptionTier, User
@@ -42,20 +42,38 @@ async def verify_session_admission(db: AsyncSession, user_id: uuid.UUID) -> None
             )
 
 
+async def get_owned_session_or_raise(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+    load_details: bool = True,
+) -> Session:
+    stmt = select(Session).where(Session.id == session_id, Session.user_id == user_id)
+    if not load_details:
+        # 仅做准入校验时不在行锁内重读完整历史、文档与分析任务。
+        stmt = stmt.options(lazyload("*"))
+    if for_update:
+        # User.sessions 可在等锁前预载，必须用获得锁后的行和转录刷新身份映射。
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    session = (await db.execute(stmt)).scalar_one_or_none()
+    if session is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return session
+
+
 async def get_active_session_or_raise(
     db: AsyncSession,
     session_id: uuid.UUID,
     user_id: uuid.UUID,
     ended_detail: str,
+    *,
+    for_update: bool = False,
 ) -> Session:
-    """按所有权读取活跃会话；不存在 404，已结束按 ended_detail 抛 400。"""
-    stmt = select(Session).where(
-        Session.id == session_id,
-        Session.user_id == user_id,
+    session = await get_owned_session_or_raise(
+        db, session_id, user_id, for_update=for_update, load_details=False
     )
-    session = (await db.execute(stmt)).scalar_one_or_none()
-    if session is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
     if session.status != SessionStatus.active:
         raise HTTPException(status_code=400, detail=ended_detail)
     return session

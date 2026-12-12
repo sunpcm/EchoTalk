@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError
 from email.parser import BytesParser
 from email.policy import default
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import numpy as np
@@ -22,6 +22,7 @@ from livekit.agents import (
     APIError,
     APIStatusError,
     APITimeoutError,
+    ErrorEvent,
     stt,
     tts,
 )
@@ -37,6 +38,7 @@ from livekit_agent.credential_resolver import (
     ResolvedPlatformCredential,
 )
 from livekit_agent.error_mapper import AgentErrorMapper
+from livekit_agent.job_orchestrator import AgentJobOrchestrator
 from livekit_agent.plugin_errors import PluginInitError
 from livekit_agent.plugin_factory import PluginFactory
 from livekit_agent.provider_registry import ProviderRegistry
@@ -141,6 +143,7 @@ async def multipart(form):
 
 
 def test_profiles_are_read_only():
+    assert set(audio.PLATFORM_AUDIO_PROFILES) == {"siliconflow", "openrouter"}
     with pytest.raises(TypeError):
         audio.PLATFORM_AUDIO_PROFILES["other"] = None
     with pytest.raises(FrozenInstanceError):
@@ -518,6 +521,37 @@ def offline_plugins(monkeypatch):
     return create
 
 
+async def bind_platform_room(plugins, *, identity="learner:7", rpc_failure=False):
+    # The real SDK STT -> AgentActivity -> AgentSession event chain, no room I/O.
+    participant = SimpleNamespace(identity=identity)
+    ctx = MagicMock()
+    ctx.connect = AsyncMock()
+    ctx.wait_for_participant = AsyncMock(return_value=participant)
+    ctx.room.name = "test-room"
+    ctx.room.events = rtc.EventEmitter()
+    ctx.room.on = ctx.room.events.on
+    ctx.room.remote_participants = {identity: participant}
+    ctx.room.local_participant.sid = "PA_current"
+    ctx.room.local_participant.publish_data = AsyncMock()
+    if rpc_failure:
+        ctx.room.local_participant.register_rpc_method.side_effect = RuntimeError()
+    agent = Agent(instructions="English practice", **plugins)
+    session = AgentSession()
+    session.start = AsyncMock()
+    session._room_io = SimpleNamespace(linked_participant=participant)
+    agent._activity = AgentActivity(agent, session)
+    plugins["stt"].on("error", agent._activity._on_error)
+    job = AgentJobOrchestrator(
+        ctx, session_factory=lambda: session, send_error_fn=AsyncMock()
+    )
+    job.configure_answer_hints(
+        llm_factory=MagicMock(), owner_id="learner", difficulty="basic"
+    )
+    await job.run(lambda *_: asyncio.sleep(0, result=(agent, True)))
+    assert job.started
+    return agent, job
+
+
 @pytest.mark.parametrize("rate", [16_000, 24_000])
 async def test_long_utterance_is_rejected_and_next_wav_is_clean(
     http, offline_plugins, rate
@@ -525,13 +559,12 @@ async def test_long_utterance_is_rejected_and_next_wav_is_clean(
     calls, replies = http
     plugins = offline_plugins("siliconflow")
     recognizer = plugins["stt"]
-    agent = offline_agent(**plugins)
+    agent, job = await bind_platform_room(plugins, rpc_failure=rate == 24_000)
     metrics = []
     recognizer.on("metrics_collected", metrics.append)
     activity = agent._get_activity_or_raise()
     errors = []
     activity.session.on("error", errors.append)
-    recognizer.on("error", activity._on_error)
     replies.append(Response(b'{"text":"short reply"}', mime="application/json"))
     # 32 ms matches one real Silero inference window. The initial turn is
     # longer than both the 61 s application budget and Silero's own capacity.
@@ -576,6 +609,16 @@ async def test_long_utterance_is_rejected_and_next_wav_is_clean(
             if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
                 assert event.alternatives[0].text == "short reply"
                 break
+    await job.close()
+    job.ctx.room.local_participant.publish_data.assert_awaited_once_with(
+        b"PA_current:1",
+        reliable=True,
+        destination_identities=["learner:7"],
+        topic="echotalk.speech_limit.v2",
+    )
+    job._send_error_fn.assert_not_called()
+    job.ctx.room.disconnect.assert_not_called()
+    assert not job.error_tasks
     assert len(metrics) == 1 and metrics[0].streamed
     assert events.count(stt.SpeechEventType.FINAL_TRANSCRIPT) == 1
     assert len(calls) == len(errors) == 1
@@ -972,3 +1015,133 @@ def test_non_platform_calls_keep_default_silero(monkeypatch):
         assert load.call_count == 2
         assert all(not call.args and not call.kwargs for call in load.call_args_list)
         update.assert_not_called()
+
+
+def emit_limit(agent, error=None):
+    agent.stt.emit(
+        "error",
+        stt.STTError(
+            timestamp=1,
+            label=agent.stt.label,
+            recoverable=True,
+            error=error or audio.SpeechLimitError("private", retryable=False),
+        ),
+    )
+
+
+@pytest.mark.parametrize("identity", ["learner", "learner:8", "other"])
+async def test_notice_requires_current_linked_owner(offline_plugins, identity):
+    plugins = offline_plugins("openrouter")
+    agent, job = await bind_platform_room(plugins, identity=identity)
+    room = job.ctx.room
+    publish = room.local_participant.publish_data
+    async with plugins["stt"], plugins["tts"]:
+        emit_limit(agent, APIError("ordinary error"))
+        async with audio.create_platform_stt("openrouter", KEY) as other:
+            job.agent_session.emit(
+                "error",
+                ErrorEvent(
+                    source=other,
+                    error=stt.STTError(
+                        timestamp=1,
+                        label=other.label,
+                        recoverable=True,
+                        error=audio.SpeechLimitError("private", retryable=False),
+                    ),
+                ),
+            )
+        await asyncio.sleep(0)
+        publish.assert_not_called()
+        emit_limit(agent)
+        await asyncio.sleep(0)
+        assert publish.await_count == int(identity != "other")
+        publish.reset_mock()
+        emit_limit(agent)
+        # A replacement between the event and the async send must not receive it.
+        replacement = SimpleNamespace(identity=identity)
+        room.remote_participants[identity] = replacement
+        job.agent_session.room_io.linked_participant = replacement
+        await asyncio.sleep(0)
+        emit_limit(agent)
+        await asyncio.sleep(0)
+        publish.assert_not_called()
+        await job.close()
+        emit_limit(agent)
+        await asyncio.sleep(0)
+        publish.assert_not_called()
+        job._send_error_fn.assert_not_called()
+        room.disconnect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "exit_event", ["shutdown", "participant_disconnected", "disconnected"]
+)
+async def test_notice_delivery_is_bounded_and_cancelled(
+    offline_plugins, caplog, exit_event
+):
+    plugins = offline_plugins("openrouter")
+    agent, job = await bind_platform_room(plugins)
+    publish = job.ctx.room.local_participant.publish_data
+    async with plugins["stt"], plugins["tts"]:
+        publish.side_effect = RuntimeError("private-delivery-error")
+        emit_limit(agent)
+        await asyncio.sleep(0)
+
+        async def blocked(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        publish.side_effect = blocked
+        job.NOTICE_TIMEOUT_SECONDS = 0.01
+        emit_limit(agent)
+        async with asyncio.timeout(1):
+            await asyncio.wait(job.error_tasks)
+            await asyncio.sleep(0)
+        assert not job.error_tasks
+        job.NOTICE_TIMEOUT_SECONDS = 30
+        emit_limit(agent)
+        await asyncio.sleep(0)
+        assert [call.args[0] for call in publish.await_args_list] == [
+            b"PA_current:1",
+            b"PA_current:2",
+            b"PA_current:3",
+        ]
+        async with asyncio.timeout(1):
+            if exit_event != "shutdown":
+                job.ctx.room.events.emit(
+                    exit_event, job.agent_session.room_io.linked_participant
+                )
+                await asyncio.wait(job.error_tasks)
+                emit_limit(agent)
+                await asyncio.sleep(0)
+                assert publish.await_count == 3
+            await job.close()
+        assert not job.error_tasks
+        job._send_error_fn.assert_not_called()
+        job.ctx.room.disconnect.assert_not_called()
+        assert "private-delivery-error" not in caplog.text
+
+
+async def test_limit_notice_binds_sid_before_async_send(offline_plugins):
+    plugins = offline_plugins("openrouter")
+    agent, job = await bind_platform_room(plugins)
+    local = job.ctx.room.local_participant
+    async with plugins["stt"], plugins["tts"]:
+        for sid in ("", None, "PA_bad:1", "PA_x\n", "a" * 129, "非 ASCII"):
+            local.sid = sid
+            emit_limit(agent)
+            await asyncio.sleep(0)
+        local.sid = "PA_old"
+        emit_limit(agent)
+        local.sid = "PA_new"
+        await asyncio.sleep(0)
+        local.publish_data.assert_not_called()
+        emit_limit(agent)
+        await asyncio.sleep(0)
+        local.publish_data.assert_awaited_once_with(
+            b"PA_new:2",
+            reliable=True,
+            destination_identities=["learner:7"],
+            topic="echotalk.speech_limit.v2",
+        )
+        await job.close()
+        job._send_error_fn.assert_not_called()

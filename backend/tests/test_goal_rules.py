@@ -13,8 +13,6 @@ from typing import Any
 
 import pytest
 
-from services.practice_goals import PRACTICE_HANDLERS
-
 RULES_MODULE = "services.goal_rules"
 
 OFFICIAL_GOAL_IDS = frozenset(
@@ -60,7 +58,20 @@ def test_evaluator_version_and_combined_goal_registry() -> None:
     api = _rules_api()
     version = api.EVALUATOR_VERSION
     assert isinstance(version, str) and version.strip()
-    assert api.SUPPORTED_GOAL_IDS == OFFICIAL_GOAL_IDS | frozenset(PRACTICE_HANDLERS)
+    expected_practice = {
+        f"mat_practice_{skill}{suffix}:use_target_form"
+        for skill in (
+            "verb_tense_past",
+            "article_usage",
+            "verb_tense_present",
+            "subject_verb_agreement",
+            "preposition",
+        )
+        for suffix in ("", "_b2")
+    }
+    assert api.SUPPORTED_GOAL_IDS == OFFICIAL_GOAL_IDS | expected_practice
+    for goal_id in expected_practice:
+        assert _evaluate(goal_id, 2, ["Yesterday I went shopping."]) == "not_assessed"
 
 
 def test_evaluator_version_uses_deterministic_goal_v3() -> None:

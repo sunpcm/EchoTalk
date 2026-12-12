@@ -122,6 +122,24 @@ export function useActiveSessionsLifecycle(
     };
 
     const unsubscribeAuth = subscribeAuthSnapshot(handleSnapshotChange);
+    const unsubscribeRefresh = progress?.subscribeActiveRefresh(() => {
+      if (
+        !isEffectActive ||
+        !runtime.isMounted ||
+        isLifecycleBlocked(runtime) ||
+        isSessionActionInFlight(runtime)
+      )
+        return;
+      const current = getAuthSnapshot();
+      if (
+        current.state !== "authenticated" ||
+        !current.principal ||
+        !arePrincipalsEqual(current.principal, activePrincipalRef.current) ||
+        getAuthRevision() !== activeRevisionRef.current
+      )
+        return;
+      flowsRef.current.list.refreshFirstPage();
+    });
     const unsubscribeProgress = progress?.subscribe(({ sessionId, refreshActiveList }) => {
       if (!refreshActiveList || !isEffectActive || !runtime.isMounted) return;
       // 先排除已结束行。不能立即补读时，保留在途首屏或分页中的其他记录。
@@ -160,6 +178,7 @@ export function useActiveSessionsLifecycle(
       list.invalidateOnUnmount();
       end.invalidateOnUnmount();
       resume.invalidateOnUnmount();
+      unsubscribeRefresh?.();
       unsubscribeProgress?.();
       unsubscribeStore();
       unsubscribeAuth();

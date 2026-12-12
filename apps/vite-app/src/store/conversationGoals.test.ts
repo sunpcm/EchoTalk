@@ -156,6 +156,7 @@ describe("G-WIRE conversation slice goal binding", () => {
       "scenario",
       undefined,
       {
+        idempotencyKey: expect.any(String),
         scenarioName: "Business greeting",
         speakingDifficulty: "advanced",
         goalBinding: {
@@ -177,7 +178,11 @@ describe("G-WIRE conversation slice goal binding", () => {
 
     await store.getState().startSession("free_talk", undefined, "advanced");
 
-    expect(vi.mocked(api.createSession).mock.calls[0]).toEqual(["free_talk", undefined]);
+    expect(vi.mocked(api.createSession).mock.calls[0]).toEqual([
+      "free_talk",
+      undefined,
+      { idempotencyKey: expect.any(String) },
+    ]);
   });
 
   it("passes the chosen level and scenario even without a goal binding", async () => {
@@ -187,17 +192,54 @@ describe("G-WIRE conversation slice goal binding", () => {
     await store.getState().startSession("scenario", undefined, "intermediate");
 
     expect(api.createSession).toHaveBeenCalledWith("scenario", undefined, {
+      idempotencyKey: expect.any(String),
       scenarioName: "th_minimal_pairs",
       speakingDifficulty: "intermediate",
     });
   });
 
-  it("legacy scenario without goal_binding keeps the original two-argument contract", async () => {
+  it("legacy scenario without goal_binding adds only a request key", async () => {
     const store = createTestStore();
     store.getState().setSelectedScenario(makeScenario("Legacy scenario"));
 
     await store.getState().startSession("scenario");
 
-    expect(vi.mocked(api.createSession).mock.calls[0]).toEqual(["scenario", undefined]);
+    expect(vi.mocked(api.createSession).mock.calls[0]).toEqual([
+      "scenario",
+      undefined,
+      { idempotencyKey: expect.any(String) },
+    ]);
+  });
+
+  it("replays the original selection after losing a create response, even after a new selection", async () => {
+    const store = createTestStore();
+    const selected = makeScenario("Service desk", { material_id: "desk", material_version: 3 });
+    store.getState().setSelectedScenario(selected);
+    vi.mocked(api.createSession).mockRejectedValueOnce(new Error("lost"));
+    await store.getState().startSession("scenario", undefined, "advanced");
+    const notice = store.getState().startupNotice!;
+    expect(notice.outcome).toBe("unknown");
+    selected.goal_binding!.material_version++;
+    store.getState().setSelectedScenario(makeScenario("Different"));
+    const retry = store.getState().repeatStartup(notice, "retry");
+    expect(api.getCallCapabilities).toHaveBeenCalledTimes(2);
+    expect(await store.getState().repeatStartup(notice, "new")).toBe(false);
+    await retry;
+    expect(api.createSession).toHaveBeenCalledTimes(2);
+    const [first, second] = vi.mocked(api.createSession).mock.calls;
+    expect(second).toEqual([
+      first[0],
+      first[1],
+      { ...first[2], signal: expect.any(AbortSignal), canSend: expect.any(Function) },
+    ]);
+    expect(first[2]).toEqual({
+      idempotencyKey: expect.stringMatching(/^[a-f0-9-]{36}$/i),
+      scenarioName: "Service desk",
+      speakingDifficulty: "advanced",
+      goalBinding: { material_id: "desk", material_version: 3 },
+    });
+    expect(store.getState().sessionPresentation?.scenarioName).toBe("Service desk");
+    expect(store.getState().startupNotice).toBeNull();
+    expect(api.getSessionToken).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,3 +1,4 @@
+import { getScenarioLabels } from "@/i18n/sessionLabels";
 /**
  * 自适应课程推荐卡片组件。
  * 挂载时请求 GET /api/curriculum/next，渲染 1-3 个推荐场景卡片。
@@ -28,21 +29,9 @@ import { SectionState } from "@/components/shared/SectionState";
 import { formatTitle } from "@/utils/format";
 import bistroImage from "@/assets/bistro.webp";
 import practiceNotebookImage from "@/assets/practice-notebook.webp";
+import { PracticePicker } from "./PracticePicker";
 
 const t = zhCN.dashboard;
-
-function getScenarioLabels(scenarioName: string) {
-  const englishTitle = formatTitle(scenarioName);
-  const hasLocalizedTitle = Object.prototype.hasOwnProperty.call(t.scenarioTitles, scenarioName);
-
-  return {
-    englishTitle,
-    hasLocalizedTitle,
-    displayTitle: hasLocalizedTitle
-      ? t.scenarioTitles[scenarioName as keyof typeof t.scenarioTitles]
-      : englishTitle,
-  };
-}
 
 /** CEFR 等级对应的配色 */
 const cefrColorMap: Record<string, string> = {
@@ -331,7 +320,7 @@ function ScopedRecommendations({ principalKey }: { principalKey: string | null }
   const startSession = useConversationStore((s) => s.startSession);
   const setSelectedScenario = useConversationStore((s) => s.setSelectedScenario);
   const connectionState = useConversationStore((s) => s.connectionState);
-  const isChecking = connectionState === "checking_health";
+  const isChecking = connectionState === "checking_health" || connectionState === "connecting";
 
   // 请求代际：重试或卸载后，旧响应不得写回
   const requestIdRef = useRef(0);
@@ -343,7 +332,7 @@ function ScopedRecommendations({ principalKey }: { principalKey: string | null }
     setError(false);
     getRecommendedCurriculum()
       .then((res) => {
-        if (isCurrent()) setData(res);
+        if (isCurrent()) setData(Array.isArray(res?.recommendations) ? res : null);
       })
       .catch(() => {
         if (isCurrent()) setError(true);
@@ -367,54 +356,73 @@ function ScopedRecommendations({ principalKey }: { principalKey: string | null }
     void startSession("scenario", undefined, difficulty);
   };
 
-  if (loading) {
-    return <SectionState title={t.recommendTitle} kind="loading" message={t.loading} />;
-  }
+  // A slow or failed recommendation must not unmount the independent practice picker.
+  const cards = loading || error ? [] : (data?.recommendations.slice(0, 3) ?? []);
+  const renderRecommendations = () => {
+    if (loading) {
+      return <SectionState title={t.recommendTitle} kind="loading" message={t.loading} />;
+    }
 
-  if (error || !data) {
+    if (error || !data) {
+      return (
+        <SectionState
+          title={t.recommendTitle}
+          kind="error"
+          message={t.loadError}
+          onRetry={loadRecommendations}
+          retryLabel={t.retry}
+        />
+      );
+    }
+
+    if (cards.length === 0) {
+      return <SectionState title={t.recommendTitle} kind="empty" message={t.noRecommendations} />;
+    }
+
+    const [hero, ...remaining] = cards;
+    const recommendationTitleId = "journal-recommendations-title";
+
     return (
-      <SectionState
-        title={t.recommendTitle}
-        kind="error"
-        message={t.loadError}
-        onRetry={loadRecommendations}
-        retryLabel={t.retry}
-      />
+      <section aria-labelledby={recommendationTitleId}>
+        <h2 id={recommendationTitleId} className="journal-visually-hidden">
+          {t.recommendTitle}
+        </h2>
+        <HeroScenario
+          scenario={hero}
+          isChecking={isChecking}
+          onEnter={handleEnter}
+          {...difficultySelection}
+        />
+        {remaining.length > 0 && (
+          <div className="journal-recommendations__alternatives">
+            {remaining.map((rec) => (
+              <ScenarioCard
+                key={rec.scenario_name}
+                scenario={rec}
+                isChecking={isChecking}
+                onEnter={handleEnter}
+                {...difficultySelection}
+              />
+            ))}
+          </div>
+        )}
+      </section>
     );
-  }
-
-  if (data.recommendations.length === 0) {
-    return <SectionState title={t.recommendTitle} kind="empty" message={t.noRecommendations} />;
-  }
-
-  const hero = data.recommendations[0];
-  const remaining = data.recommendations.slice(1, 3);
-  const recommendationTitleId = "journal-recommendations-title";
+  };
 
   return (
-    <section className="journal-recommendations" aria-labelledby={recommendationTitleId}>
-      <h2 id={recommendationTitleId} className="journal-visually-hidden">
-        {t.recommendTitle}
-      </h2>
-      <HeroScenario
-        scenario={hero}
-        isChecking={isChecking}
-        onEnter={handleEnter}
-        {...difficultySelection}
-      />
-      {remaining.length > 0 && (
-        <div className="journal-recommendations__alternatives">
-          {remaining.map((rec) => (
-            <ScenarioCard
-              key={rec.scenario_name}
-              scenario={rec}
-              isChecking={isChecking}
-              onEnter={handleEnter}
-              {...difficultySelection}
-            />
-          ))}
-        </div>
-      )}
-    </section>
+    <div className="journal-recommendations">
+      {renderRecommendations()}
+      <PracticePicker recommendations={cards} disabled={isChecking}>
+        {(lesson) => (
+          <ScenarioCard
+            scenario={lesson}
+            isChecking={isChecking}
+            onEnter={handleEnter}
+            {...difficultySelection}
+          />
+        )}
+      </PracticePicker>
+    </div>
   );
 }

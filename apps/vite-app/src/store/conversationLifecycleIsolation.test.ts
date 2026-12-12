@@ -141,7 +141,10 @@ describe("A18P2 conversation slice instance isolation", () => {
       call_lease_mode: "disabled",
     });
     vi.mocked(api.checkHealthReady).mockResolvedValue({ status: "ready" });
-    vi.mocked(api.createSession).mockResolvedValue({ id: "sess-a" } as api.Session);
+    vi.mocked(api.createSession).mockResolvedValue({
+      id: "sess-a",
+      status: "active",
+    } as api.Session);
     vi.mocked(api.getSessionToken).mockResolvedValue({ token: "tok-a", ws_url: "wss://a.test" });
     vi.mocked(api.getSessionDetail).mockResolvedValue({
       id: validUuid,

@@ -30,18 +30,6 @@ from services.practice_goals import PRACTICE_HANDLERS
 
 EVALUATOR_VERSION = "deterministic-goal-v3"
 
-SUPPORTED_GOAL_IDS = frozenset(
-    {
-        "mat_biz_greet_b1:introduce_name_and_role",
-        "mat_biz_greet_b1:ask_other_work_question",
-        "mat_hotel_checkin_b1:express_checkin_reservation_status",
-        "mat_hotel_checkin_b1:ask_checkout_time",
-        "mat_restaurant_b1:order_one_dish_or_drink",
-        "mat_restaurant_b1:state_preference_or_no_requirements",
-        *PRACTICE_HANDLERS,
-    }
-)
-
 
 def _norm(text: str) -> str:
     text = text.replace("\u2019", "'").replace("\u2018", "'")
@@ -658,6 +646,8 @@ _GOAL_HANDLERS = {
     ),
     **PRACTICE_HANDLERS,
 }
+
+SUPPORTED_GOAL_IDS = frozenset(_GOAL_HANDLERS)
 
 
 def evaluate_goal(

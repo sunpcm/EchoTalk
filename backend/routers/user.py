@@ -34,6 +34,7 @@ from schemas.user_data_export import (
     UserDataExportV2,
     UserDataExportV3,
 )
+from services import user_settings_service as settings_service
 from services.learning_event_cutover import lock_cutover_control_for_update
 from services.learning_event_lifecycle import (
     acquire_exclusive_lifecycle_barrier,
@@ -46,14 +47,8 @@ from services.user_data_export import (
     get_user_data_export_session_factory,
     serialize_user_data_export,
 )
-from services.user_settings_service import (
-    UserSettingsService,
-)
-from services.validation_service import (
-    ProviderValidationResult,
-    ProviderValidationService,
-)
-from utils.crypto import decrypt_api_key, encrypt_api_key
+from services.validation_service import ProviderValidationService
+from utils.crypto import encrypt_api_key
 
 
 class _SettingsWriteRoute(APIRoute):
@@ -94,73 +89,6 @@ async def _get_account_deletion_user(
 ) -> CurrentUser:
     """Reject unauthenticated requests before waiting for the deletion gate."""
     return current_user
-
-
-def get_key_status(has_key: bool, is_valid: bool | None) -> str:
-    """薄兼容委托：获取密钥状态。"""
-    return UserSettingsService.get_key_status(has_key, is_valid)
-
-
-def _decrypt_and_rotate(row: UserSettings, prefix: str) -> str | None:
-    """薄兼容委托：读取某个凭据；旧版本被使用时立即改写为 active key。"""
-    return UserSettingsService.decrypt_and_rotate(
-        row,
-        prefix,
-        decrypt_fn=decrypt_api_key,
-        encrypt_fn=encrypt_api_key,
-    )
-
-
-def _as_validation_result(
-    result: ProviderValidationResult | bool,
-) -> ProviderValidationResult:
-    """薄兼容委托：兼容测试替身，生产实现始终返回分类结果。"""
-    return UserSettingsService.as_validation_result(result)
-
-
-def _build_user_settings_response(
-    row: UserSettings | None, tier: str
-) -> UserSettingsResponse:
-    """薄兼容委托：从数据库 UserSettings 对象与订阅等级构建 UserSettingsResponse 响应结构。"""
-    return UserSettingsService.build_user_settings_response(row, tier)
-
-
-def _validate_custom_mode_permission(
-    user_obj: User | None, is_custom_mode: bool | None
-) -> None:
-    """薄兼容委托：鉴权：只有非 free 用户才能关闭 is_custom_mode。"""
-    UserSettingsService.validate_custom_mode_permission(user_obj, is_custom_mode)
-
-
-async def _validate_provider_keys(
-    row: UserSettings, body: UserSettingsUpdate
-) -> tuple[bool, bool, bool]:
-    """薄兼容委托：校验各种 provider key 是否有效。如有不合法 key 抛出 422 异常。"""
-    return await UserSettingsService.validate_provider_keys(
-        row,
-        body,
-        decrypt_fn=decrypt_api_key,
-        encrypt_fn=encrypt_api_key,
-        validation_service=ProviderValidationService,
-    )
-
-
-def _apply_settings_update(
-    row: UserSettings,
-    body: UserSettingsUpdate,
-    stt_valid: bool,
-    llm_valid: bool,
-    tts_valid: bool,
-) -> None:
-    """薄兼容委托：按请求更新 UserSettings 行属性并加密存放 API key。"""
-    UserSettingsService.apply_settings_update(
-        row,
-        body,
-        stt_valid,
-        llm_valid,
-        tts_valid,
-        encrypt_fn=encrypt_api_key,
-    )
 
 
 @router.get(
@@ -264,7 +192,7 @@ async def get_user_settings(
     result = await db.execute(stmt)
     row = result.scalar_one_or_none()
 
-    return UserSettingsService.build_user_settings_response(row, tier)
+    return settings_service.build_user_settings_response(row, tier)
 
 
 @_settings_write.put(
@@ -317,17 +245,15 @@ async def update_user_settings(
     if row is None:
         row = UserSettings(user_id=user_id)
 
-    UserSettingsService.check_voice_revision(row, body)
-    UserSettingsService.validate_custom_mode_permission(user_obj, body.is_custom_mode)
-    stt_valid, llm_valid, tts_valid = await UserSettingsService.validate_provider_keys(
+    settings_service.check_voice_revision(row, body)
+    settings_service.validate_custom_mode_permission(user_obj, body.is_custom_mode)
+    stt_valid, llm_valid, tts_valid = await settings_service.validate_provider_keys(
         row,
         body,
-        decrypt_fn=decrypt_api_key,
-        encrypt_fn=encrypt_api_key,
         validation_service=ProviderValidationService,
     )
 
-    UserSettingsService.apply_settings_update(
+    settings_service.apply_settings_update(
         row,
         body,
         stt_valid,
@@ -341,7 +267,7 @@ async def update_user_settings(
     await db.flush()
     await db.refresh(row)
 
-    return UserSettingsService.build_user_settings_response(row, tier)
+    return settings_service.build_user_settings_response(row, tier)
 
 
 router.include_router(_settings_write)

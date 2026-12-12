@@ -1,5 +1,7 @@
 # I1 发音与语法评估提供方设计
 
+> 2026-12-12 更新。本页提到的 `update_knowledge` 为历史设计。现有写入由 `services/learning_events.py` 管理，在学习事件事务内调用 `analysis_service._apply_bkt_updates`。旧直写入口已移除。演示分析不能入账，专项练对次数单独统计，历史重放口径保持不变。
+
 > 设计R0已获独立Review APPROVED，用户已确认方案A；方案A已实施、源码APPROVED R0。以下§1–§7保留设计时点（源码事实冻结于main `0f7a5e57f809f8566efc39ca582bdc95fc260dfc`，tree `eeb37709c6e8802092eb8a25ba8fb5b799965d39`）的推荐、冻结事实与未来验收计划，不因实施而改写设计历史。
 > 实际实现文件/行、验收索引与5项有效变异见§9及[实施记录](./history/2026-11-15-i1-provider-implementation.md)。
 > 本页保留技术设计与原时点验收边界；当前功能、实施进度、待办与未验收只以根目录 [TODO 总账](../TODO.md) 为准。

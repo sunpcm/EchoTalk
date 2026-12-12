@@ -1,7 +1,6 @@
 """用户设置业务服务：设置响应构建、权限判断、按变更凭据验证与更新/加密业务逻辑。"""
 
 from collections.abc import Callable
-from typing import Any
 
 from fastapi import HTTPException, status
 
@@ -15,8 +14,8 @@ from models.user import (
 )
 from schemas.user import UserSettingsResponse, UserSettingsUpdate
 from services.validation_service import (
-    ProviderValidationResult,
     ProviderValidationService,
+    as_validation_result,
 )
 from utils.crypto import (
     DecryptedCredential,
@@ -57,17 +56,6 @@ def decrypt_and_rotate(
         setattr(row, f"encrypted_{prefix}_key", encrypted.ciphertext)
         setattr(row, f"{prefix}_key_version", encrypted.key_version)
     return decrypted.plaintext
-
-
-def as_validation_result(
-    result: ProviderValidationResult | bool,
-) -> ProviderValidationResult:
-    """兼容测试替身，生产实现始终返回分类结果。"""
-    if isinstance(result, ProviderValidationResult):
-        return result
-    return ProviderValidationResult(
-        bool(result), "verified" if result else "provider_error"
-    )
 
 
 def build_user_settings_response(
@@ -239,9 +227,7 @@ async def validate_provider_keys(
     row: UserSettings,
     body: UserSettingsUpdate,
     *,
-    decrypt_fn: Callable[[str, str | None], DecryptedCredential] | None = None,
-    encrypt_fn: Callable[[str], EncryptedCredential] | None = None,
-    validation_service: type[ProviderValidationService] | Any = None,
+    validation_service: type[ProviderValidationService] | None = None,
 ) -> tuple[bool, bool, bool]:
     """Only explicitly supplied, provider-bound keys may reach a validation call."""
     service = validation_service or ProviderValidationService
@@ -353,16 +339,3 @@ def apply_settings_update(
         row.llm_model = body.llm_model
     if body.tts_provider is not None:
         row.tts_provider = TTSProvider(body.tts_provider)
-
-
-class UserSettingsService:
-    """用户设置领域服务无状态命名空间。"""
-
-    get_key_status = staticmethod(get_key_status)
-    decrypt_and_rotate = staticmethod(decrypt_and_rotate)
-    as_validation_result = staticmethod(as_validation_result)
-    build_user_settings_response = staticmethod(build_user_settings_response)
-    check_voice_revision = staticmethod(check_voice_revision)
-    validate_custom_mode_permission = staticmethod(validate_custom_mode_permission)
-    validate_provider_keys = staticmethod(validate_provider_keys)
-    apply_settings_update = staticmethod(apply_settings_update)

@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -15,6 +16,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -104,6 +106,10 @@ class Session(Base):
         UUID(as_uuid=True), nullable=True
     )
     request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    startup_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     # 关系
     user: Mapped["User"] = relationship(back_populates="sessions")  # noqa: F821

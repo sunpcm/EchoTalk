@@ -44,10 +44,15 @@ export interface ApiRequestOptions {
   readonly signal?: AbortSignal | null;
 }
 
+/** 仅供需要在异步登录准备后再次检查有效性的请求使用。 */
+export interface GuardedRequestOptions extends ApiRequestOptions {
+  readonly canSend?: () => boolean;
+}
+
 /** 通用请求封装 */
 export async function request<T>(
   path: string,
-  options?: RequestInit,
+  options?: RequestInit & GuardedRequestOptions,
   timeoutOptions?: apiRequestTimeoutModule.ApiRequestTimeoutOptions,
 ): Promise<T> {
   const baseUrl = getBaseUrl();
@@ -71,9 +76,12 @@ export async function request<T>(
       throw preflightFailure;
     }
 
+    // Keep the guard local and synchronous at the final boundary before dispatch.
+    const { canSend, ...init } = options ?? {};
+    if (canSend && !canSend()) throw new apiRequestTimeoutModule.ApiRequestAbortedError();
     try {
       res = await fetch(`${baseUrl}${path}`, {
-        ...options,
+        ...init,
         headers,
         signal: requestAbort.signal,
       });

@@ -111,7 +111,9 @@ describe("appStore startup/resume platform boundary (real adapters)", () => {
     resolveGetState({ isActive: true });
     await pending;
     expect(api.getCallCapabilities).toHaveBeenCalledTimes(1);
-    expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined);
+    expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined, {
+      idempotencyKey: expect.any(String),
+    });
     expect(useAppStore.getState().connectionState).toBe("connecting");
   });
 

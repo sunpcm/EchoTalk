@@ -11,8 +11,8 @@ from auth import CurrentUser
 from database import get_db
 from dependencies import get_current_user
 from models.knowledge import KnowledgeState, Skill
-from schemas.curriculum import CurriculumRecommendation
-from services.curriculum_recommendations import recommendation
+from schemas.curriculum import CurriculumPracticeResponse, CurriculumRecommendation
+from services.curriculum_recommendations import practice_recommendations, recommendation
 from services.knowledge.bkt_model import MASTERY_THRESHOLD
 from services.material_catalog import get_material_catalog
 from services.rag_service import retrieve_materials
@@ -33,6 +33,14 @@ class CurriculumNextResponse(BaseModel):
 
 
 # ─── 端点 ──────────────────────────────────────────────────────
+
+
+@router.get("/curriculum/practice", response_model=CurriculumPracticeResponse)
+async def get_practice_curriculum(
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> CurriculumPracticeResponse:
+    """登录后可直接选课，不读取或更新个人知识状态。"""
+    return CurriculumPracticeResponse(recommendations=practice_recommendations())
 
 
 @router.get(

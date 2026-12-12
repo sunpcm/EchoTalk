@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePollingAssessment } from "@/hooks/usePollingAssessment";
 import * as auth from "@/lib/auth";
 import type { GrammarErrorResponse } from "@/lib/api";
+import { historyZh } from "@/i18n/history-zh";
 import { zhCN } from "@/i18n/zh-CN";
 import { useAssessmentStore } from "@/store/assessment";
 import { useConversationStore } from "@/store/conversation";
@@ -96,6 +97,14 @@ describe("EndedConversation practice journal", () => {
     fireEvent.click(practice);
     expect(useConversationStore.getState().sessionId).toBe(SESSION_ID);
     expect(useAssessmentStore.getState().grammarErrors).toHaveLength(5);
+  });
+
+  it("首次读取未返回时不把未知状态显示为排队", () => {
+    vi.mocked(usePollingAssessment).mockReturnValue("idle");
+    render(<EndedConversation />);
+    expect(screen.getByText(historyZh.loading)).toBeVisible();
+    expect(screen.queryByText(t.pendingHint)).toBeNull();
+    expect(screen.queryByText(t.pending)).toBeNull();
   });
 
   it("keeps the ended status and return path inside the practice journal page", () => {

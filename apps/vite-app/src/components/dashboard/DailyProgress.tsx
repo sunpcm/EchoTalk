@@ -1,17 +1,19 @@
 /**
  * 每日练习进度组件。
- * 显示今日已完成会话列表，以及对话轮次 / 20 目标值的进度条。
+ * 显示今日已完成会话列表，以及双方转录条数合计 / 20 目标值的进度条。
  * 查询状态由 data 层维护，组件只负责渲染和用户事件转发。
  */
 
 import React from "react";
+import { HistoryButton } from "@/components/review/HistoryJournals";
+import { resolveModeLabel } from "@/i18n/sessionLabels";
 import { useDailyProgressQuery } from "@/data/use-daily-progress-query";
 import { zhCN } from "@/i18n/zh-CN";
 import { SectionState } from "@/components/shared/SectionState";
 
 const t = zhCN.dashboard;
 
-/** 每日目标轮次 */
+/** 每日目标条数 */
 const DAILY_GOAL = 20;
 
 export function DailyProgress() {
@@ -63,7 +65,7 @@ export function DailyProgress() {
       <h2 className="text-text-default mb-4 text-lg font-bold">{t.dailyProgressTitle}</h2>
 
       {/* Progress bar */}
-      <div className="mb-1 flex items-center justify-between text-sm">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 text-sm">
         <span className="text-text-muted">
           {t.turnsGoal}: {totalTurns} / {DAILY_GOAL}
         </span>
@@ -97,15 +99,16 @@ export function DailyProgress() {
               <li
                 key={s.id}
                 data-testid={`daily-session-item-${s.id}`}
-                className="bg-surface-alt flex items-center justify-between rounded-[12px] px-3 py-2 text-sm"
+                className="bg-surface-alt flex flex-wrap items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-sm"
               >
-                <span className="text-text-default">{s.mode}</span>
+                <span className="text-text-default">{resolveModeLabel(s.mode)}</span>
                 <span className="text-text-faint">
                   {new Date(s.started_at).toLocaleTimeString("zh-CN", {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
                 </span>
+                <HistoryButton session={s} />
               </li>
             ))}
           </ul>

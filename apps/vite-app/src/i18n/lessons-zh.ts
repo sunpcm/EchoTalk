@@ -1,0 +1,15 @@
+export const lessonsZh = {
+  title: "自选专项",
+  hint: "选一项语法技能，用不同场景练习",
+  next: "下一练",
+  success: (skill: string, count: number) => `${skill}已练对 ${count} 次`,
+  skill: "专项技能",
+  level: "材料难度",
+  basic: "基础 · A2",
+  advanced: "进阶 · B2",
+  another: "同技能换一题",
+  loading: "正在加载专项…",
+  error: "暂时无法加载专项，仍可从上方推荐开始练习。",
+  empty: "暂时没有可选专项。",
+  unavailable: "这项技能暂时没有可选材料，请选择其他专项。",
+} as const;

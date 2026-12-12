@@ -33,6 +33,7 @@ from livekit.agents import (
 
 from agent_analysis_contract import SAFE_ERROR_MESSAGES, KnownAgentErrorCode
 from livekit_agent.plugin_errors import PluginInitError
+from provider_catalog import LLM_PROVIDER_CATALOG
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,14 +49,14 @@ PLATFORM_AUDIO_PROFILES: Final = MappingProxyType(
     {
         "siliconflow": AudioProfile(
             provider="siliconflow",
-            base_url="https://api.siliconflow.cn/v1",
+            base_url=LLM_PROVIDER_CATALOG["siliconflow"].base_url,
             stt_model="FunAudioLLM/SenseVoiceSmall",
             tts_model="FunAudioLLM/CosyVoice2-0.5B",
             voice="FunAudioLLM/CosyVoice2-0.5B:alex",
         ),
         "openrouter": AudioProfile(
             provider="openrouter",
-            base_url="https://openrouter.ai/api/v1",
+            base_url=LLM_PROVIDER_CATALOG["openrouter"].base_url,
             stt_model="openai/whisper-1",
             tts_model="microsoft/mai-voice-2.1-flash",
             voice="en-US-Harper:MAI-Voice-2.1-Flash",

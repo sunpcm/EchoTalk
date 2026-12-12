@@ -1,9 +1,7 @@
-import { ANALYSIS_UNSUPPORTED } from "@/lib/agentAnalysisContract";
-import type { ReactNode } from "react";
-import { useCallback, useId } from "react";
+import { JournalShell, AnalyzingView, AssessmentErrorView, JournalSkills } from "./JournalViews";
+import { useCallback } from "react";
 import { GoalResults } from "./GoalResults";
 import { PronunciationFeedback } from "./PronunciationFeedback";
-import { SkillTree } from "@/components/shared/SkillTree";
 import { usePollingAssessment } from "@/hooks/usePollingAssessment";
 import { zhCN } from "@/i18n/zh-CN";
 import { useAssessmentStore } from "@/store/assessment";
@@ -12,13 +10,9 @@ import { useAppStore } from "@/store/appStore";
 import type { GrammarErrorResponse } from "@/lib/api";
 import { arePrincipalsEqual, getAuthRevision, getAuthSnapshot, getPrincipalKey } from "@/lib/auth";
 import { readSpeakingDifficulty } from "@/lib/speakingDifficulty";
-import "./PracticeJournal.css";
 
-const tAssess = zhCN.assessment;
 const tAgentErr = zhCN.agentError;
 const tConv = zhCN.conversation;
-const tDash = zhCN.dashboard;
-const tGoals = zhCN.sessionGoals;
 
 /** 已结束视图：展示评估结果和技能树，或 Agent 错误卡片。 */
 export function EndedConversation() {
@@ -149,7 +143,7 @@ export function EndedConversation() {
         />
       )}
       {(loadState === "idle" || loadState === "pending" || loadState === "running") && (
-        <AnalyzingView state={loadState === "running" ? "running" : "pending"} />
+        <AnalyzingView state={loadState} />
       )}
       {(loadState === "failed" || loadState === "error") && (
         <AssessmentErrorView
@@ -165,87 +159,7 @@ export function EndedConversation() {
         onPracticeAchieved={loadState === "loaded" ? refreshPractice : undefined}
       />
 
-      {loadState === "loaded" && knowledgeStates.length > 0 && (
-        <section className="practice-journal__section" aria-label={tAssess.skillTreeTitle}>
-          <h2 className="practice-journal__section-title">{tAssess.skillTreeTitle}</h2>
-          <SkillTree states={knowledgeStates} />
-        </section>
-      )}
+      {loadState === "loaded" && <JournalSkills states={knowledgeStates} />}
     </JournalShell>
-  );
-}
-
-function JournalShell({
-  status,
-  hint,
-  onGoHome,
-  children,
-}: {
-  status?: string;
-  hint?: string;
-  onGoHome: () => void;
-  children: ReactNode;
-}) {
-  const titleId = useId();
-
-  return (
-    <article className="practice-journal" aria-labelledby={titleId}>
-      <header className="practice-journal__intro">
-        {status ? <p className="practice-journal__eyebrow">{status}</p> : null}
-        <h1 id={titleId} className="practice-journal__title">
-          {tAssess.journalTitle}
-        </h1>
-        {hint ? <p className="practice-journal__hint">{hint}</p> : null}
-      </header>
-      <div className="practice-journal__content">{children}</div>
-      <button type="button" onClick={onGoHome} className="practice-journal__return btn-primary">
-        {tDash.goHome}
-      </button>
-    </article>
-  );
-}
-
-function AnalyzingView({ state }: { state: "pending" | "running" }) {
-  return (
-    <div className="practice-journal__state" role="status" aria-live="polite" aria-atomic="true">
-      <span className="practice-journal__spinner" aria-hidden="true" />
-      <p className="practice-journal__state-title">
-        {state === "pending" ? tAssess.pending : tAssess.analyzing}
-      </p>
-      <p className="practice-journal__state-copy">
-        {state === "pending" ? tAssess.pendingHint : tAssess.analyzingHint}
-      </p>
-    </div>
-  );
-}
-
-function AssessmentErrorView({
-  failed,
-  errorCode,
-  retryable,
-  onRetry,
-}: {
-  failed: boolean;
-  errorCode: string | null;
-  retryable: boolean;
-  onRetry: () => void;
-}) {
-  const showRetry = !failed || (retryable && errorCode !== ANALYSIS_UNSUPPORTED);
-
-  return (
-    <div className="practice-journal__error-card" role="alert">
-      <p className="practice-journal__error-copy">
-        {failed
-          ? errorCode === ANALYSIS_UNSUPPORTED
-            ? tAssess.unsupported
-            : tAssess.failed
-          : tAssess.loadError}
-      </p>
-      {showRetry ? (
-        <button type="button" onClick={onRetry} className="practice-journal__retry btn-primary">
-          {failed ? tAssess.retry : tGoals.retry}
-        </button>
-      ) : null}
-    </div>
   );
 }

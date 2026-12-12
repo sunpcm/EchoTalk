@@ -22,3 +22,9 @@ class CurriculumRecommendation(BaseModel):
     focus_skills: list[str]
     system_prompt_template: str
     goal_binding: CurriculumGoalBinding | None = None
+
+
+class CurriculumPracticeResponse(BaseModel):
+    """按目录顺序展示可自选的版本化专项。"""
+
+    recommendations: list[CurriculumRecommendation]

@@ -532,6 +532,23 @@
         "title": "CurriculumNextResponse",
         "type": "object"
       },
+      "CurriculumPracticeResponse": {
+        "description": "按目录顺序展示可自选的版本化专项。",
+        "properties": {
+          "recommendations": {
+            "items": {
+              "$ref": "#/components/schemas/CurriculumRecommendation"
+            },
+            "title": "Recommendations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "recommendations"
+        ],
+        "title": "CurriculumPracticeResponse",
+        "type": "object"
+      },
       "CurriculumRecommendation": {
         "description": "单条课程推荐。",
         "properties": {
@@ -3666,7 +3683,7 @@
     },
     "/api/conversation/chat": {
       "post": {
-        "description": "发送消息并获取 AI 回复。\n\n流程：保存用户消息 → 加载历史 → 调用 LLM → 保存 AI 回复 → 返回。",
+        "description": "读取历史后生成回复，确认会话仍可写再原子保存本轮对话。",
         "operationId": "send_message_api_conversation_chat_post",
         "parameters": [
           {
@@ -3779,6 +3796,56 @@
           }
         },
         "summary": "Get Next Curriculum",
+        "tags": [
+          "自适应课程推荐"
+        ]
+      }
+    },
+    "/api/curriculum/practice": {
+      "get": {
+        "description": "登录后可直接选课，不读取或更新个人知识状态。",
+        "operationId": "get_practice_curriculum_api_curriculum_practice_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurriculumPracticeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Practice Curriculum",
         "tags": [
           "自适应课程推荐"
         ]
@@ -4738,6 +4805,84 @@
           }
         },
         "summary": "Release Session Call Lease",
+        "tags": [
+          "会话管理"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/cancel-start": {
+      "post": {
+        "description": "只取消本次创建且尚未签发令牌、未占用、无转录的会话。",
+        "operationId": "cancel_session_start_api_sessions__session_id__cancel_start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "创建键缺失或格式错误"
+          },
+          "404": {
+            "description": "找不到本人的会话"
+          },
+          "409": {
+            "description": "创建键不匹配或无法确认会话尚未接通"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Session Start",
         "tags": [
           "会话管理"
         ]

@@ -15,6 +15,7 @@ from services.validation_service import (
     ProviderValidationService,
 )
 from tests.pg_owner_client import OwnerClient, isolated_pg_url
+from tests.schema_head import HEAD_REVISION
 from utils import crypto
 
 
@@ -71,7 +72,7 @@ async def test_voice_save_serializes_and_rejects_stale_client(existing, monkeypa
                 url.database,
                 url.username,
                 "150019",
-                "voice_presets_v1",
+                HEAD_REVISION,
             )
             verified = True
             db.add(User(id=uid, email=f"synthetic-{uid}@example.invalid"))

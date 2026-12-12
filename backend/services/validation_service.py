@@ -33,7 +33,7 @@ class ProviderValidationResult:
     code: ValidationCode
 
 
-def _normalize_result(
+def as_validation_result(
     result: ProviderValidationResult | bool,
 ) -> ProviderValidationResult:
     if isinstance(result, ProviderValidationResult):
@@ -154,7 +154,7 @@ class ProviderValidationService:
                 res = await cls.validate_tts_key(provider, key)
             else:
                 res = ProviderValidationResult(False, "unsupported_provider")
-            return role, _normalize_result(res)
+            return role, as_validation_result(res)
 
         tasks: list[asyncio.Task[tuple[str, ProviderValidationResult]]] = [
             asyncio.create_task(_run_single(role, provider, key))

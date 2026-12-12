@@ -247,9 +247,13 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
 
     const recommendations = recommendationRegion(page);
     const toggle = recommendationToggle(page);
-    await expect(toggle).toBeHidden();
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(recommendations).toBeHidden();
+    await toggle.click();
     await expect(recommendations).toBeVisible();
     await expectWideTwoColumnLayout(page);
+    await toggle.click();
 
     await page.setViewportSize({ width: 1023, height: 800 });
     await expect(toggle).toBeVisible();
@@ -261,7 +265,7 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
     await expectNarrowOrder(page);
 
     await page.setViewportSize({ width: 1024, height: 800 });
-    await expect(toggle).toBeHidden();
+    await expect(toggle).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(recommendations).toBeVisible();
     await expectWideTwoColumnLayout(page);
@@ -286,9 +290,13 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
     await expect
       .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize))
       .toBe("32px");
+    await expectNoHorizontalOverflow(page);
+    await expectVisibleControlsAreReachable(page);
+    await recommendationToggle(page).click();
     await expectWideTwoColumnLayout(page);
     await expectNoHorizontalOverflow(page);
     await expectVisibleControlsAreReachable(page);
+    await recommendationToggle(page).click();
 
     await page.setViewportSize({ width: 800, height: 800 });
     const toggle = recommendationToggle(page);
@@ -411,6 +419,11 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
     await expect(recommendationRegion(page)).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(recommendationRegion(page)).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __answerHintRpcs?: unknown[] }).__answerHintRpcs?.length,
+      ),
+    ).toBe(1);
     expect(apiWrites).toEqual([]);
   });
 });

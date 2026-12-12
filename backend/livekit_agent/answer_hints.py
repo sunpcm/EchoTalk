@@ -71,8 +71,22 @@ def _normalized(text: str) -> str:
     return " ".join(text.split())
 
 
-def _response(turn_id: str, status: HintStatus, hints: tuple[str, ...] = ()) -> str:
-    return json.dumps({"turn_id": turn_id, "status": status, "hints": hints})
+def _response(
+    turn_id: str,
+    status: HintStatus,
+    hints: tuple[str, ...] = (),
+    *,
+    retryable: bool = False,
+    waiting_for_close: bool = False,
+) -> str:
+    reply = {"turn_id": turn_id, "status": status, "hints": hints}
+    # The client may have missed an earlier reply or changed caption IDs.
+    # Only the server knows whether this canonical turn has attempts left.
+    if status == "unavailable":
+        reply["retryable"] = retryable
+        if waiting_for_close:
+            reply["waiting_for_close"] = True
+    return json.dumps(reply)
 
 
 def _parse_request(payload: str) -> tuple[str, str] | None:
@@ -277,8 +291,15 @@ class AnswerHints(TextOutput):
                 return _response(turn_id, "unavailable")
             # A cancelled earlier stream may still be closing. Never overlap hint
             # provider calls even when rapidly switching turns.
-            if self._tasks:
-                return _response(turn_id, "unavailable")
+            if any(not task.done() for task in self._tasks):
+                # No attempt on this turn. Only the initial request may poll
+                # for cleanup; never implicitly retry a failed generation.
+                return _response(
+                    turn_id,
+                    "unavailable",
+                    retryable=True,
+                    waiting_for_close=self._attempts == 0,
+                )
             self._attempts += 1
             self._task = asyncio.create_task(
                 self._generate(generation, list(self._history))
@@ -298,7 +319,7 @@ class AnswerHints(TextOutput):
             or not self._eligible(text)
         ):
             return _response(turn_id, "none")
-        return _response(turn_id, *result)
+        return _response(turn_id, *result, retryable=self._attempts < MAX_ATTEMPTS)
 
     async def _generate(
         self, generation: int, history: list[tuple[str, str, str]]

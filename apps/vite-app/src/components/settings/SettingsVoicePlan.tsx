@@ -10,6 +10,7 @@ interface SettingsVoicePlanProps {
   onChange: (value: VoicePreset) => void;
   disabled: boolean;
   hasKey: boolean;
+  canKeepKey: boolean;
   status: UserSettingsResponse["platform_status"];
   platformKey: string;
   onKeyChange: (value: string) => void;
@@ -21,13 +22,13 @@ export function SettingsVoicePlan({
   onChange,
   disabled,
   hasKey,
+  canKeepKey,
   status,
   platformKey,
   onKeyChange,
   replacesPlatform,
 }: SettingsVoicePlanProps) {
   const pending = !!platformKey.trim();
-  const canKeepKey = hasKey && status === "verified";
   const verified = !disabled && !pending && canKeepKey;
   const failed = !disabled && !pending && hasKey && status === "error";
 

@@ -5,7 +5,7 @@
 2. Pydantic UtcDatetime 模式校验：拒绝 naive 值、接受 aware 且非 UTC 偏移归一至 UTC、JSON 显式 UTC
 3. 真实专用 PostgreSQL 数据库 7 列默认提供器省略值写入与 aware UTC 读写
 4. UserSettings.updated_at 在实际更新操作时的 onupdate 行为（严格基于 datetime.now(timezone.utc) 真实时钟上下界）
-5. 真实生产 create_session / end_session HTTP 路由及 update_knowledge 服务路径的 aware UTC 与显式零偏移断言
+5. 真实生产 create_session / end_session HTTP 路由及 _apply_bkt_updates 服务路径的 aware UTC 与显式零偏移断言
 6. 失败路径清理韧性回归：未登记 ID 的 KnowledgeState 及 HTTP 会话在 teardown 中安全级联清理，无 FK 违规且 engine 必然 dispose
 """
 
@@ -52,6 +52,7 @@ from schemas.session import (
     SessionResponse,
 )
 from schemas.time import UtcDatetime
+from seed_reference_data import seed_skills
 from services import analysis_jobs
 from tests.learning_event_gate_helper import open_learning_event_gate
 from time_utils import utc_now
@@ -492,6 +493,9 @@ async def pg_env():
         revision="test-fixture-utc-timestamps",
     )
     try:
+        # A fresh test database may not have run any other worker fixtures.
+        async with session_factory.begin() as db:
+            await seed_skills(db)
         yield ctx
     finally:
         try:
@@ -786,7 +790,7 @@ async def test_http_session_create_and_end_utc_paths(pg_env):
 
 
 @pytest.mark.asyncio
-async def test_update_knowledge_writes_explicit_zero_offset_utc(pg_env):
+async def test_ledger_job_writes_explicit_zero_offset_utc(pg_env):
     """验证事件事务路径写入 KnowledgeState 时明确具有零偏移 (timedelta(0))。"""
     u_id = pg_env.track_user(uuid.uuid4())
     s_id = pg_env.track_session(uuid.uuid4())
@@ -827,7 +831,7 @@ async def test_update_knowledge_writes_explicit_zero_offset_utc(pg_env):
         skill = Skill(id=skill_id, name="UTC Test Skill", category="grammar")
         db.add(skill)
 
-        # 插入非 synthetic 的 GrammarError 触发 update_knowledge
+        # 插入非 synthetic 的 GrammarError 触发 _apply_bkt_updates
         ge = GrammarError(
             id=pg_env.track_grammar_error(uuid.uuid4()),
             session_id=s_id,

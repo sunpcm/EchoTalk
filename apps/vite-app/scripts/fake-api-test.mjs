@@ -4,6 +4,7 @@
  * 严格遵从 CP-06 与 A29 契约规范
  */
 
+/* global AbortController, Buffer, URLSearchParams, clearTimeout, console, fetch, process, setTimeout, structuredClone */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -326,7 +327,7 @@ function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err) {
+  } catch {
     return false;
   }
 }
@@ -808,7 +809,7 @@ describe("Fake API 契约与真实进程回归测试", () => {
         `${serverInstance.baseUrl}/api/sessions/${session.id}/token`,
         { headers: AUTH_HEADER },
       );
-      assert.strictEqual(afterEnd.status, 409);
+      assert.strictEqual(afterEnd.status, 400);
     });
 
     it("未知会话的 Token 与 dispatch 返回 404，未认证返回 401", async () => {
@@ -1437,6 +1438,11 @@ const FAKE_SUCCESS_CASES = [
     buildRequest: () => ({ method: "GET", path: "/api/user/data-export" }),
   },
   {
+    operation: "GET /api/curriculum/practice",
+    expectedStatus: 200,
+    buildRequest: () => ({ method: "GET", path: "/api/curriculum/practice" }),
+  },
+  {
     operation: "GET /api/curriculum/next",
     expectedStatus: 200,
     buildRequest: () => ({ method: "GET", path: "/api/curriculum/next" }),
@@ -1549,22 +1555,6 @@ const FAKE_SUCCESS_CASES = [
     }),
   },
   {
-    operation: "POST /api/sessions/{session_id}/analysis-retry",
-    expectedStatus: 200,
-    buildRequest: (context) => ({
-      method: "POST",
-      path: `/api/sessions/${context.sessionId}/analysis-retry`,
-    }),
-  },
-  {
-    operation: "GET /api/sessions/{session_id}/analysis-status",
-    expectedStatus: 200,
-    buildRequest: (context) => ({
-      method: "GET",
-      path: `/api/sessions/${context.sessionId}/analysis-status`,
-    }),
-  },
-  {
     operation: "GET /api/sessions",
     expectedStatus: 200,
     buildRequest: () => ({ method: "GET", path: "/api/sessions" }),
@@ -1579,11 +1569,37 @@ const FAKE_SUCCESS_CASES = [
     }),
   },
   {
+    operation: "POST /api/sessions/{session_id}/cancel-start",
+    expectedStatus: 200,
+    buildRequest: (context) => ({
+      method: "POST",
+      path: "/api/sessions/" + context.pendingId + "/cancel-start",
+      headers: { "Idempotency-Key": context.pendingKey },
+    }),
+  },
+  {
     operation: "POST /api/sessions/{session_id}/end",
     expectedStatus: 200,
     buildRequest: (context) => ({
       method: "POST",
       path: `/api/sessions/${context.sessionId}/end`,
+      headers: { "x-e2e-analysis-fixture": "failed" },
+    }),
+  },
+  {
+    operation: "POST /api/sessions/{session_id}/analysis-retry",
+    expectedStatus: 200,
+    buildRequest: (context) => ({
+      method: "POST",
+      path: `/api/sessions/${context.sessionId}/analysis-retry`,
+    }),
+  },
+  {
+    operation: "GET /api/sessions/{session_id}/analysis-status",
+    expectedStatus: 200,
+    buildRequest: (context) => ({
+      method: "GET",
+      path: `/api/sessions/${context.sessionId}/analysis-status`,
     }),
   },
   {
@@ -1696,6 +1712,19 @@ describe("Fake API 与 backend/openapi.json 成功响应契约", { timeout: 30_0
 
   before(async () => {
     serverInstance = await startFakeApiServer();
+    // Keep the cancel-start contract independent of the other (connected) session.
+    context.pendingKey = "eb48a0e8-f301-4fe0-8526-315d116eea22";
+    const pending = await timedFetch(serverInstance.baseUrl + "/api/sessions", {
+      method: "POST",
+      headers: {
+        ...AUTH_HEADER,
+        "Content-Type": "application/json",
+        "Idempotency-Key": context.pendingKey,
+      },
+      body: JSON.stringify({ mode: "scenario" }),
+    });
+    assert.equal(pending.status, 200);
+    context.pendingId = (await pending.json()).id;
     for (const testCase of FAKE_SUCCESS_CASES) {
       const request = testCase.buildRequest(context);
       const headers = {
@@ -2015,7 +2044,9 @@ describe("Fake API 与 backend/openapi.json 成功响应契约", { timeout: 30_0
         { headers: AUTH_HEADER },
       );
       assert.equal(jobResponse.status, 200);
-      assert.equal((await jobResponse.json()).status, "pending");
+      const job = await jobResponse.json();
+      assert.equal(job.status, "pending");
+      assert.equal(job.attempt_count, 0);
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const deletedResponse = await timedFetch(`${isolated.baseUrl}/api/user/account`, {
@@ -2270,6 +2301,161 @@ describe("G-WIRE curriculum goals and session binding", { timeout: 30_000 }, () 
     assert.equal("goal_binding" in th, false);
   });
 
+  it("lists ten versioned practice lessons and binds an actual self-selected lesson", async () => {
+    const url = instance.baseUrl + "/api/curriculum/practice";
+    assert.equal((await timedFetch(url)).status, 401);
+    const result = await timedFetch(url, { headers: AUTH_HEADER });
+    assert.equal(result.status, 200);
+    const { recommendations } = await result.json();
+    assert.equal(new Set(recommendations.map((r) => r.goal_binding.material_id)).size, 10);
+    // Same ten user-visible bindings as backend/tests/test_curriculum_practice.py.
+    const skills = [
+      "verb_tense_past",
+      "article_usage",
+      "verb_tense_present",
+      "subject_verb_agreement",
+      "preposition",
+    ];
+    assert.deepEqual(
+      recommendations.map(({ goal_binding: binding, focus_skills, difficulty_cefr }) => [
+        binding.material_id,
+        binding.material_version,
+        binding.goals.map((goal) => goal.goal_version),
+        focus_skills,
+        difficulty_cefr,
+      ]),
+      ["", "_b2"].flatMap((suffix) =>
+        skills.map((skill) => [
+          "mat_practice_" + skill + suffix,
+          1,
+          [1],
+          [skill],
+          suffix ? "B2" : "A2",
+        ]),
+      ),
+    );
+    const lesson = recommendations.find((r) => r.scenario_name === "yesterdays_trip");
+    const { material_id, material_version } = lesson.goal_binding;
+    assert.equal(material_id, "mat_practice_verb_tense_past");
+    const response = await timedFetch(instance.baseUrl + "/api/sessions", {
+      method: "POST",
+      headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "scenario",
+        scenario_name: lesson.scenario_name,
+        speaking_difficulty: "advanced",
+        goal_binding: { material_id, material_version },
+      }),
+    });
+    assert.equal(response.status, 200);
+    const { id } = await response.json();
+    const view = await timedFetch(instance.baseUrl + "/api/sessions/" + id + "/goals", {
+      headers: AUTH_HEADER,
+    });
+    const snapshot = await view.json();
+    assert.equal(snapshot.material_id, material_id);
+    assert.equal(snapshot.goals[0].goal_id, lesson.goal_binding.goals[0].goal_id);
+  });
+
+  it("only cancels an unissued start with its own key and replays the terminal state", async () => {
+    const url = instance.baseUrl + "/api/sessions";
+    const start = (key, body = { mode: "scenario" }) =>
+      timedFetch(url, {
+        method: "POST",
+        headers: { ...AUTH_HEADER, "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify(body),
+      });
+    const cancel = (id, key) =>
+      timedFetch(url + "/" + id + "/cancel-start", {
+        method: "POST",
+        headers: { ...AUTH_HEADER, "Idempotency-Key": key },
+      });
+    const first = "bca9d63d-d672-4eda-b1df-a941917a67cb";
+    const second = "4f8fe1e6-253f-4424-9721-511396862153";
+    assert.equal((await start("invalid")).status, 400);
+    const { id } = await (await start(first)).json();
+    assert.equal((await cancel(id, second)).status, 409);
+    const ended = await (await cancel(id, first)).json();
+    assert.equal(ended.status, "cancelled");
+    assert.deepEqual(await (await cancel(id, first)).json(), ended);
+    assert.deepEqual(await (await start(first)).json(), ended);
+    const compactKey = first.replaceAll("-", "").toUpperCase();
+    assert.deepEqual(await (await start(compactKey)).json(), ended);
+    assert.deepEqual(await (await cancel(id, compactKey)).json(), ended);
+    for (const [method, action, expected] of [
+      ["POST", "dispatch", 400],
+      ["POST", "analysis-retry", 404],
+      ["GET", "analysis-status", 404],
+      ["GET", "token", 400],
+    ]) {
+      const denied = await timedFetch(url + "/" + id + "/" + action, {
+        method,
+        headers: AUTH_HEADER,
+      });
+      assert.equal(denied.status, expected, action);
+    }
+    const detail = await timedFetch(url + "/" + id, { headers: AUTH_HEADER });
+    assert.deepEqual(await detail.json(), ended);
+    assert.equal(
+      (await timedFetch(url + "/" + id + "/end", { method: "POST", headers: AUTH_HEADER })).status,
+      400,
+    );
+    const body = { mode: "doc_chat", doc_context: { raw_text: "Sample A", prompt: "Explain" } };
+    const other = await (await start(second, body)).json();
+    assert.equal(
+      (await start(second, { ...body, doc_context: { ...body.doc_context, raw_text: "Sample B" } }))
+        .status,
+      409,
+    );
+    assert.equal(
+      (await timedFetch(url + "/" + other.id + "/token", { headers: AUTH_HEADER })).status,
+      200,
+    );
+    assert.equal((await cancel(other.id, second)).status, 409);
+  });
+
+  it("manual retry keeps prior attempts until the worker starts and rejects a second retry", async () => {
+    const url = instance.baseUrl + "/api/sessions";
+    const session = await timedFetch(url, {
+      method: "POST",
+      headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "free_talk" }),
+    });
+    assert.equal(session.status, 200);
+    const { id } = await session.json();
+    const ended = await timedFetch(url + "/" + id + "/end", {
+      method: "POST",
+      headers: { ...AUTH_HEADER, "x-e2e-analysis-fixture": "failed" },
+    });
+    assert.equal(ended.status, 200);
+    await ended.json();
+
+    const job = async (action, method = "GET", expected = 200) => {
+      const response = await timedFetch(url + "/" + id + "/analysis-" + action, {
+        headers: AUTH_HEADER,
+        method,
+      });
+      assert.equal(response.status, expected);
+      return response.json();
+    };
+    const failed = await job("status");
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.attempt_count, 3);
+    for (const pending of [await job("retry", "POST"), await job("status")]) {
+      assert.equal(pending.session_id, id);
+      assert.equal(pending.status, "pending");
+      assert.equal(pending.attempt_count, failed.attempt_count);
+      assert.equal(pending.retryable, false);
+    }
+    await job("retry", "POST", 409);
+    const blocked = await timedFetch(url + "/analysis-unsupported/analysis-retry", {
+      method: "POST",
+      headers: AUTH_HEADER,
+    });
+    assert.equal(blocked.status, 409);
+    await blocked.json();
+  });
+
   it("validates catalog scenario levels and fingerprints the effective selection", async () => {
     const post = (body, key) =>
       timedFetch(instance.baseUrl + "/api/sessions", {
@@ -2296,6 +2482,21 @@ describe("G-WIRE curriculum goals and session binding", { timeout: 30_000 }, () 
     const changed = await post({ ...body, speaking_difficulty: "advanced" }, key);
     assert.equal(changed.status, 409);
     await changed.json();
+    const stale = { ...body, goal_binding: { ...body.goal_binding, material_version: 2 } };
+    for (const request of [stale, { ...body, scenario_name: "no_longer_in_catalog" }]) {
+      const sameKey = await post(request, key);
+      assert.equal(sameKey.status, 409);
+      await sameKey.json();
+      const fresh = await post(request, "c27e1335-1a1b-4400-9444-5687d262cee7");
+      assert.equal(fresh.status, 422);
+      await fresh.json();
+    }
+    const invalid = await post(
+      { ...body, goal_binding: { ...body.goal_binding, material_version: "2" } },
+      key,
+    );
+    assert.equal(invalid.status, 422);
+    await invalid.json();
     for (const level of ["basic", "intermediate", "advanced"]) {
       const response = await post({
         mode: "scenario",
@@ -2767,6 +2968,9 @@ describe("G2 五个补齐 operation 的真实 HTTP 行为边界", { timeout: 30_
       "[]",
       '{"illegal":true}',
       '{"voice_revision":-1}',
+      ...["\0", "\r", "\n"].map((char) =>
+        JSON.stringify({ platform_key: "a" + char + "b", voice_revision: 2 }),
+      ),
     ]) {
       const response = await timedFetch(`${instance.baseUrl}${path}`, {
         method: "PUT",

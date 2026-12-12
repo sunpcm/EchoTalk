@@ -2,6 +2,7 @@
 
 from schemas.curriculum import CurriculumGoalBinding, CurriculumRecommendation
 from services.material_catalog import CatalogMaterial, get_material_catalog
+from services.practice_goals import PRACTICE_SKILLS
 from services.rag_service import RetrievedMaterial
 
 
@@ -28,6 +29,21 @@ def recommendation(
         ),
         goal_binding=binding,
     )
+
+
+def practice_recommendations() -> list[CurriculumRecommendation]:
+    """Use the same goal-to-skill mapping as scoring, independent of BKT rank."""
+    catalog = sorted(get_material_catalog(), key=lambda item: (item.priority, item.id))
+    return [
+        recommendation(item, goals=item)
+        for item in catalog
+        if item.material_version
+        and item.goals
+        and all(
+            PRACTICE_SKILLS.get(goal.goal_id) == item.primary_skill
+            for goal in item.goals
+        )
+    ]
 
 
 def practice_for(skill_tag: str) -> CurriculumRecommendation | None:

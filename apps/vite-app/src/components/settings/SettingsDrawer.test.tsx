@@ -1152,6 +1152,43 @@ describe("SettingsDrawer Component", () => {
     });
   });
 
+  it.each([
+    [{ platform: "auth_error" }, "平台认证失败"],
+    [{ platform: "rate_limited" }, "验证请求过于频繁"],
+    [{ tts: "timeout" }, "语音合成验证超时"],
+    [{ stt: "network_error" }, "语音识别验证服务暂时无法连接"],
+    [{ llm: "provider_error" }, "对话模型验证未完成"],
+    [{ stt: "timeout", llm: "auth_error" }, "对话模型认证失败"],
+    [{ other: "auth_error" }, t.rejected],
+    [{ platform: "unknown-secret-canary" }, t.rejected],
+  ] as const)("shows only the local validation guidance for %o", async (providers, expected) => {
+    const client = await import("@/lib/api/client");
+    const settingsApi = await import("@/lib/api/settings");
+    vi.mocked(authModule.getAuthSnapshot).mockReturnValue({
+      state: "authenticated",
+      principal: { issuer: "urn:echotalk:auth:dev", subject: "settings-user" },
+    });
+    const original = makeSettings({ voice_preset: "siliconflow", voice_revision: 1 });
+    installStore(original, { updateSettings: originalUpdateSettings });
+    vi.mocked(api.updateUserSettings).mockImplementationOnce(settingsApi.updateUserSettings);
+    const submit = vi.spyOn(client, "request").mockRejectedValueOnce(
+      new client.ApiError(422, "unknown-secret-canary", {
+        detail: { code: "provider_key_validation_failed", providers, input: "canary" },
+      }),
+    );
+    const calls = submit.mock.calls.length;
+    render(<SettingsDrawer open onClose={vi.fn()} />);
+    const key = screen.getByLabelText(new RegExp(t.platformKey));
+    fireEvent.change(key, { target: { value: "submitted-key-canary" } });
+    fireEvent.click(screen.getByRole("button", { name: t.save }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+    expect(key).toHaveValue("");
+    expect(document.body).not.toHaveTextContent("canary");
+    expect(useSettingsStore.getState().error).not.toContain("canary");
+    expect(useSettingsStore.getState().settings).toEqual(original);
+    expect(submit.mock.calls.length - calls).toBe(1);
+  });
+
   it("sanitizes rejected settings at the API boundary before the store can retain the error", async () => {
     const client = await import("@/lib/api/client");
     const settingsApi = await import("@/lib/api/settings");

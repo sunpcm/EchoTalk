@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { EndedConversation } from "./EndedConversation";
 import { PronunciationFeedback } from "./PronunciationFeedback";
 import type { AssessmentResponse, GrammarErrorResponse } from "@/lib/api";
+import { historyZh } from "@/i18n/history-zh";
 import { zhCN } from "@/i18n/zh-CN";
 import { useAssessmentStore } from "@/store/assessment";
 import { useConversationStore } from "@/store/conversation";
@@ -76,6 +77,27 @@ describe("PronunciationFeedback", () => {
     expect(noteBanner).toHaveTextContent(t.syntheticHint);
   });
 
+  it("混合来源逐项区分，文本模拟说明与评分关联", () => {
+    const real = { ...mockGrammarErrors[0], source: "sgec" };
+    const demo = { ...mockGrammarErrors[1], source: "demo_rule", is_synthetic: true };
+    render(
+      <PronunciationFeedback
+        assessment={{ ...mockAssessment, source: "demo_mock", is_synthetic: true }}
+        grammarErrors={[real, demo]}
+      />,
+    );
+    const [first, second] = screen.getAllByRole("listitem");
+    expect(first).toHaveTextContent(historyZh.correctionSource);
+    expect(first).not.toHaveTextContent(t.syntheticBadge);
+    expect(second).toHaveTextContent(historyZh.demoOriginal);
+    expect(second).toHaveTextContent(t.syntheticBadge);
+    expect(second).not.toHaveTextContent(t.originalCaption);
+    expect(screen.getByRole("group")).toHaveAccessibleDescription(/仅基于文本模拟，未评测录音/);
+    expect(
+      within(screen.getByRole("region", { name: t.grammarTitle })).queryByText(historyZh.scoreHint),
+    ).toBeNull();
+  });
+
   it("marks synthetic grammar output while real pronunciation remains distinct", () => {
     render(
       <PronunciationFeedback
@@ -86,6 +108,10 @@ describe("PronunciationFeedback", () => {
 
     expect(screen.getByRole("note")).toHaveTextContent(t.syntheticBadge);
     expect(screen.getAllByText(t.syntheticBadge)).toHaveLength(2);
+    expect(screen.queryByText(historyZh.scoreHint)).toBeNull();
+    expect(
+      within(screen.getByRole("region", { name: t.scoreLabel })).queryByRole("note"),
+    ).toBeNull();
   });
 
   it("renders grammar errors with semantic del and ins tags and ARIA labels", () => {

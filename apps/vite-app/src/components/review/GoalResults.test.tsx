@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyZh } from "@/i18n/history-zh";
 import { ApiError } from "@/lib/api";
 
 type GoalStatus = "achieved" | "not_achieved" | "unknown" | "not_assessed";
@@ -288,6 +289,16 @@ describe("G-VIEW GoalResults", () => {
     expect(within(rows[3]).getByText("未评估")).toBeInTheDocument();
     expect(screen.getByText("达成目标文案")).toBeInTheDocument();
     expect(screen.getByText("无法判断目标文案")).toBeInTheDocument();
+    expect(screen.queryByText(historyZh.limited)).toBeNull();
+  });
+
+  it("仅专项的无法判断提示覆盖有限，保留原判定", async () => {
+    const data = terminalResponse();
+    data.material_id = "mat_practice_verb_tense_past_b2";
+    getSessionGoalsMock.mockResolvedValue(data);
+    await renderGoalResults(SESSION_A);
+    expect(screen.getByText(historyZh.limited)).toBeVisible();
+    expect(screen.getByTestId("goal-summary")).toHaveTextContent("无法判断 1");
   });
 
   it("renders a failed execution summary instead of converting it into not_assessed", async () => {

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from "react";
+import { voiceZh } from "@/i18n/voice-zh";
 import { zhCN } from "@/i18n/zh-CN";
 import { useAnswerHints } from "./useAnswerHints";
 import "./SessionPracticeJournal.css";
@@ -14,6 +15,7 @@ export interface AnswerRecommendationsViewProps {
   scopeKey: string | null;
   status: "waiting" | "loading" | "ready" | "none" | "unavailable";
   hints: string[];
+  transportFailure?: boolean;
   retry?: () => void;
 }
 
@@ -21,6 +23,7 @@ export function AnswerRecommendationsView({
   scopeKey: currentScopeKey,
   status,
   hints: recommendations,
+  transportFailure,
   retry,
 }: AnswerRecommendationsViewProps) {
   const isWaiting = status !== "ready";
@@ -124,7 +127,9 @@ export function AnswerRecommendationsView({
               : status === "none"
                 ? t.none
                 : status === "unavailable"
-                  ? t.unavailable
+                  ? transportFailure
+                    ? voiceZh.transportError
+                    : t.unavailable
                   : t.waiting}
           </p>
           {status === "unavailable" && retry ? (

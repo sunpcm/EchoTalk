@@ -6,7 +6,8 @@ import React, { useContext, useSyncExternalStore, type ReactNode } from "react";
 import { DashboardProgress } from "@/data/dashboard-progress";
 import type { SessionListItem } from "@/lib/api";
 import { zhCN } from "@/i18n/zh-CN";
-import { captureAuthIdentity, formatStartedAt, resolveModeLabel } from "./shared";
+import { captureAuthIdentity } from "./shared";
+import { formatStartedAt, resolveModeLabel } from "@/i18n/sessionLabels";
 
 const noSubscription = () => () => undefined;
 

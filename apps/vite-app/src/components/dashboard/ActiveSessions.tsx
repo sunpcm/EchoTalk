@@ -12,14 +12,10 @@ import { arePrincipalsEqual, getAuthRevision } from "@/lib/auth";
 import { useConversationStore } from "@/store/conversation";
 import { isStartingConversationSession } from "@/store/conversationState";
 import { zhCN } from "@/i18n/zh-CN";
+import { formatStartedAt, resolveModeLabel } from "@/i18n/sessionLabels";
 import { ConfirmPanel } from "./activeSessions/ConfirmPanel";
 import { SessionRow } from "./activeSessions/SessionRow";
-import {
-  createActiveSessionsRuntime,
-  formatStartedAt,
-  resolveModeLabel,
-  type ActiveSessionsRuntime,
-} from "./activeSessions/shared";
+import { createActiveSessionsRuntime, type ActiveSessionsRuntime } from "./activeSessions/shared";
 import { useActiveSessionList } from "./activeSessions/useActiveSessionList";
 import { useActiveSessionsLifecycle } from "./activeSessions/useActiveSessionsLifecycle";
 import { useSessionEndFlow } from "./activeSessions/useSessionEndFlow";

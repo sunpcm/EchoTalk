@@ -191,6 +191,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                 platformKey={form.draft.platformKey}
                 onKeyChange={form.setPlatformKey}
                 hasKey={form.hasPlatformKey}
+                canKeepKey={form.canKeepPlatformKey}
                 status={settings.platform_status}
                 replacesPlatform={!!settings.has_platform_key}
                 disabled={saving}

@@ -8,6 +8,7 @@ EchoTalk Agent 任务编排器 (RF-09)。
 
 import asyncio
 import logging
+import re
 from typing import Any, Awaitable, Callable
 
 from livekit.agents import (
@@ -19,12 +20,14 @@ from livekit.agents import (
     JobContext,
     llm,
     room_io,
+    stt,
 )
 
 from agent_analysis_contract import KnownAgentErrorCode
 from livekit_agent.answer_hints import RPC_METHOD, AnswerHints, Difficulty
 from livekit_agent.error_delivery import send_error_and_disconnect
 from livekit_agent.error_mapper import AgentErrorMapper
+from livekit_agent.platform_audio import PlatformSTT, SpeechLimitError
 from livekit_agent.transcript_sink import TranscriptSink
 
 logger = logging.getLogger("echotalk-agent")
@@ -55,6 +58,7 @@ class AgentJobOrchestrator:
     """
 
     ERROR_TASK_DRAIN_TIMEOUT_SECONDS: float = 2.0
+    NOTICE_TIMEOUT_SECONDS = 1.0
 
     def __init__(
         self,
@@ -86,6 +90,9 @@ class AgentJobOrchestrator:
         self._sink_close_task: asyncio.Task[bool] | None = None
         self._hint_config: tuple[Callable[[], llm.LLM], str, Difficulty] | None = None
         self.answer_hints: AnswerHints | None = None
+        self._notice_target: Callable[[], str | None] | None = None
+        self._notice_tasks: set[asyncio.Task[None]] = set()
+        self._notice_seq = 0
 
     def configure_answer_hints(
         self,
@@ -96,7 +103,7 @@ class AgentJobOrchestrator:
     ) -> None:
         self._hint_config = (llm_factory, owner_id, difficulty)
 
-    def _bind_answer_hints(
+    def _bind_room_features(
         self, participant: Any, agent_session: AgentSession
     ) -> room_io.RoomOptions | None:
         if self._hint_config is None:
@@ -118,26 +125,48 @@ class AgentJobOrchestrator:
         ):
             return None
 
-        def is_linked() -> bool:
+        def is_linked(*, original: bool = False) -> bool:
             try:
                 linked = agent_session.room_io.linked_participant
+                remote = self.ctx.room.remote_participants.get(identity)
                 return (
-                    linked is not None
+                    self.ctx.room.name == self.session_id
+                    and linked is not None
                     and linked.identity == identity
-                    and identity in self.ctx.room.remote_participants
+                    and linked is remote
+                    and (not original or linked is participant)
                 )
             except Exception:
                 return False
 
+        # A replacement participant with the same identity may request new
+        # hints, but must never receive an earlier utterance's notice.
+        self._notice_target = lambda: identity if is_linked(original=True) else None
         hints = AnswerHints(
             llm_factory=factory,
             difficulty=difficulty,
             participant_identity=identity,
             is_linked=is_linked,
         )
-        local = self.ctx.room.local_participant
+
+        @agent_session.on("close")
+        def on_session_close(event):
+            self._stop_notices()
+            hints.stop()
+
+        @self.ctx.room.on("participant_disconnected")
+        def on_participant_disconnected(disconnected):
+            if disconnected.identity == identity:
+                self._stop_notices()
+                hints.reset_turn()
+
+        @self.ctx.room.on("disconnected")
+        def on_room_disconnected(*args):
+            self._stop_notices()
+            hints.stop()
+
         try:
-            local.register_rpc_method(RPC_METHOD, hints.rpc)
+            self.ctx.room.local_participant.register_rpc_method(RPC_METHOD, hints.rpc)
         except Exception:
             logger.warning("Answer hints RPC registration failed")
             return None
@@ -151,23 +180,43 @@ class AgentJobOrchestrator:
         def on_user_state(event):
             hints.user_state(event.new_state)
 
-        @agent_session.on("close")
-        def on_session_close(event):
-            hints.stop()
-
-        @self.ctx.room.on("participant_disconnected")
-        def on_participant_disconnected(disconnected):
-            if disconnected.identity == identity:
-                hints.reset_turn()
-
-        @self.ctx.room.on("disconnected")
-        def on_room_disconnected(*args):
-            hints.stop()
-
         return room_io.RoomOptions(
             participant_identity=identity,
             text_output=room_io.TextOutputOptions(next_in_chain=hints),
         )
+
+    def _stop_notices(self) -> None:
+        self._notice_target = None
+        for task in self._notice_tasks:
+            task.cancel()
+
+    async def _publish_limit_notice(self, agent_sid: str, sequence: int) -> None:
+        # One attempt, never broadcast or send exception text, audio or captions.
+        target = self._notice_target() if self._notice_target else None
+        local = self.ctx.room.local_participant
+        if target and local.sid == agent_sid:
+            async with asyncio.timeout(self.NOTICE_TIMEOUT_SECONDS):
+                await local.publish_data(
+                    f"{agent_sid}:{sequence}".encode("ascii"),
+                    reliable=True,
+                    destination_identities=[target],
+                    topic="echotalk.speech_limit.v2",
+                )
+
+    def _notify_limit(self) -> None:
+        if self._closing or not self._notice_target or not self._notice_target():
+            return
+        # The JS SDK resolves a packet's sender by identity, even after rejoin.
+        # Bind the event to the original Agent SID before yielding to the loop.
+        sid = self.ctx.room.local_participant.sid
+        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
+            return
+        self._notice_seq += 1
+        task = asyncio.create_task(self._publish_limit_notice(sid, self._notice_seq))
+        self._notice_tasks.add(task)
+        task.add_done_callback(self._notice_tasks.discard)
+        self._error_tasks.add(task)
+        task.add_done_callback(self._on_error_task_done)
 
     async def _close_answer_hints(self) -> None:
         hints = self.answer_hints
@@ -409,6 +458,7 @@ class AgentJobOrchestrator:
         3. 关闭 TranscriptSink（保留其自有 8.0s 排空预算与 bool 返回值语义）。
         """
         self._closing = True
+        self._stop_notices()
         # Optional hint shutdown must not interfere with transcript/error cleanup.
         if self.answer_hints is not None:
             self.answer_hints.stop()
@@ -498,7 +548,7 @@ class AgentJobOrchestrator:
             agent_session = self._session_factory()
             self.agent_session = agent_session
 
-            hint_room_options = self._bind_answer_hints(participant, agent_session)
+            hint_room_options = self._bind_room_features(participant, agent_session)
 
             @agent_session.on("conversation_item_added")
             def on_conversation_item(event: ConversationItemAddedEvent):
@@ -515,10 +565,16 @@ class AgentJobOrchestrator:
 
             @agent_session.on("error")
             def on_agent_error(event: ErrorEvent):
-                """
-                捕获运行时错误（如 HTTP 401 认证失败）。
-                仅在自定义轨模式下通知客户端并断连。
-                """
+                if (
+                    isinstance(event.error, stt.STTError)
+                    and event.error.recoverable
+                    and isinstance(event.error.error, SpeechLimitError)
+                    and self.is_custom
+                    and isinstance(event.source, PlatformSTT)
+                    and event.source is agent.stt
+                ):
+                    self._notify_limit()
+                    return
                 self.on_agent_error(event)
 
             # 启动语音管线
