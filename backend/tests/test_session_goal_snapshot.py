@@ -558,7 +558,11 @@ def test_existing_ten_material_catalog_remains_legacy_compatible(
     source_path = (
         Path(__file__).resolve().parents[1] / "data" / "teaching_materials.json"
     )
-    old_catalog = json.loads(source_path.read_text(encoding="utf-8"))
+    old_catalog = [
+        item
+        for item in json.loads(source_path.read_text(encoding="utf-8"))
+        if not item["id"].startswith("mat_practice_")
+    ]
     for material in old_catalog:
         material.pop("goals", None)
         material.pop("material_version", None)

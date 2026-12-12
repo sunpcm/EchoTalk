@@ -1,57 +1,41 @@
-# RF-10 用户设置凭据惰性解密验证
+# RF-10 用户设置与凭据隔离验证
 
-> 实施日期：2026-10-26
-> 代码分支：`codex/rf10-lazy-key-decryption`
-> 对应任务：A54 / RF-10 用户设置凭据惰性解密（本地单轮实施，停 Review）
+2026-12-12 修订。A54 的非敏感更新约定继续适用。旧版允许切换供应商时解密旧密钥并发往新地址，这条约定已撤销。
 
-## 1. 契约与设计依据
+## 1. 设置读写
 
-依据 [MVP 重构方案](../../archive/2026-11-21-document-consolidation/MVP_REFACTORING_REMEDIATION_PLAN.md) §RF10“非敏感设置不解密旧凭据”与 A54 冻结契约：
+`GET /api/user/settings` 和 `PUT /api/user/settings` 都不解密或轮换旧凭据。响应只含选择、偏好、状态和凭据存在标志。请求体校验失败时不返回输入、异常正文或上游响应。
 
-1. **非敏感更新与旧密文解密彻底解耦**：用户更新设置时（`PUT /api/user/settings`），主题、模型偏好等非敏感设置不得因为旧密钥无法解密而更新失败。此前 `_validate_provider_keys` 在执行任何更新前无条件解密三路凭据（`_decrypt_and_rotate`），导致旧密文损坏或版本未配置时非敏感更新失败。
-2. **Role 变化严格判定**：
-   - 先行判定各 role（STT、LLM、TTS）是否发生变化：`body.provider is not None and body.provider != old_provider` 或 `body.key is not None`。
-   - 同 provider 原值重复提交或未传递 provider/key 均不构成变化。
-3. **未变化 Role 零副作用**：
-   - 零读取、零解密、零轮换旧密文。
-   - 零 Provider 外部拨测调用。
-   - 完整复用数据库中既有的 `is_valid` 状态。
-4. **变化 Role 按需解密**：
-   - **显式提供新 key**：仅使用该新 key 参与验证，绝不解密本 role 及其他 role 的旧密文。
-   - **未提供新 key（需沿用已有旧 key）**：仅对该 role 触发一次 `_decrypt_and_rotate`。若旧密文有效且需轮换，更新为 active 版本；若解密失败，保留既有异常行为，不吞掉异常。
-   - 其他未变化 role 绝不受牵连。
-5. **校验顺序与错误契约保持**：
-   - 严格保持 STT → LLM → TTS 校验执行顺序。
-   - 保持 422 `provider_key_validation_failed` 响应体结构与字段分类。
-   - 保持公开接口契约、权限检查、密码加密保存与账户隔离不变。
+### 通话设置版本
 
-## 2. 本地实现与测试覆盖
+`voice_revision` 是非负整数，GET 和 PUT 总会返回当前值，存量行和未创建的设置默认 0。表单打开时记录版本，保存通话方案、托管开关、凭据、角色或仅修改型号时随请求提交。上一次成功保存后采用返回的新版本，旧数据未提供版本时使用 0。仅修改主题不传版本。
 
-### 2.1 路由层惰性解密 (`backend/routers/user.py`)
+写入先锁用户行，再锁并刷新设置行。即使设置行尚未创建，也按同一用户串行保存。通话写入省略版本按 0 处理。版本不符在凭据校验和解密前返回 HTTP 409，`detail` 为 `{"code":"voice_settings_conflict"}`。客户端应重新加载并让用户确认选择，不能自动套用新版本重试旧表单。成功保存通话设置后版本加一，即使仍选原方案也计一次。仅更新主题、空请求和失败请求都不增加版本。
 
-- 重构 `_validate_provider_keys` 函数，先行计算 `stt_changed`、`llm_changed` 与 `tts_changed`。
-- 将 `_decrypt_and_rotate` 的调用严格收敛至各 role 的 `changed` 分支内部，且仅在未显式传递新 key 时才执行。
-- 保持原返回值 `tuple[bool, bool, bool]` 及 `_apply_settings_update` 调用逻辑。
+### 请求边界
 
-### 2.2 新增回归测试 (`backend/tests/test_settings_lazy_decryption.py`)
+| 操作                               | 结果                                                                                                                                                                                                            |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 更新主题、空更新、同供应商省略密钥 | 保留凭据，不触发验证                                                                                                                                                                                            |
+| 高级组合提交 `llm_key`             | 必须同时指定 `is_custom_mode=true`、`voice_preset="custom"`、`llm_provider`。缺少任一标记时拒绝整批验证，返回 422 和 `voice_client_update_required`，提示更新客户端并重新输入密钥。首次保存和同供应商写入也适用 |
+| 高级组合切换 LLM 供应商            | 有旧密钥且缺新密钥时返回 422。没有旧密钥可先保存未验证的选择。切换时清除遗留型号，允许显式填写新型号                                                                                                            |
+| 首次使用单平台或更换平台           | 提交 `is_custom_mode=true`、`voice_preset` 和新 `platform_key`。同平台已有有效凭据可省略密钥或传 null                                                                                                           |
+| 已保存单平台                       | 不接收省略预设的旧客户端组合更新，也不接收混用平台和角色字段的请求。主题仍可单独更新                                                                                                                            |
+| 切回高级组合                       | 显式提交 `voice_preset="custom"`、自带模式和三项供应商。缺失或未验证的角色须补密钥。全部成功后清除平台密文、版本、有效标志                                                                                      |
+| 切换托管                           | VIP 提交 `is_custom_mode=false` 和当前版本，保留自带配置。免费账号不能使用托管                                                                                                                                  |
 
-新增 7 个独立回归测试用例，覆盖：
+所有字段先做本地检查，任何冲突都在整批验证启动前拒绝。验证失败不改旧配置。新密钥验证只向固定目录或账号地址发送请求，禁止自动重定向。OpenRouter 直连 `GET https://openrouter.ai/api/v1/key`，不尝试旧地址。单平台验证成功只表示账号或目录验证通过，不能证明语音、对话权限或余额。
 
-1. **非敏感更新密文损坏安全**：验证主题与模型偏好更新在旧密文损坏（解密抛错）时正常成功，解密函数零调用。
-2. **空请求零副作用**：空请求体 `{}` 零解密、零拨测。
-3. **同 provider 原值重复提交**：同 provider 原值重复提交不触发解密与验证。
-4. **显式新 key 绝不解密旧密文**：提交单 role 新 key 时，仅验证新 key，不解密本 role 及其他 role 旧密文。
-5. **切换 provider 仅解密该 role**：切换 provider 未给 key 时，仅对该 role 解密一次并触发轮换，其他 role 零解密。
-6. **需沿用旧 key 损坏异常外抛**：切换 provider 且需沿用旧 key 时，若旧密文损坏，解密异常正常抛出不被掩盖。
-7. **校验顺序与错误形状保持**：多 role 校验失败顺序严格保持 STT → LLM → TTS，422 结构保持。
+高级组合继续按 STT、LLM、TTS 顺序调度，使用 [RF-10 有界并行验证](./RF-10-BOUNDED-PARALLEL-VALIDATION.md) 的 10 秒总预算。验证失败沿用 422 的 `detail.code=provider_key_validation_failed` 和 `detail.providers`，单平台使用 `platform` 分类。
 
-## 3. 边界与未验界限
+## 2. 会话与回滚
 
-- 本轮仅完成用户设置凭据惰性解密与非敏感更新解耦（RF-10 子项），未勾选 RF-10 整体。
-- 多 Provider 并行拨测与总超时控制仍待后续实现。
-- 未连接真实外部 Provider 网络，不进行真实网络请求。
+- 单平台准入和就绪检查只看已选预设、聚合验证标志、平台有效状态、密文和版本，不要求高级组合齐备。Agent 只解密一次平台凭据，按同一供应商构建识别、对话、合成和独立的回答提示客户端。解密失败不回退到角色或托管密钥。会后分析沿用服务端配置。
+- 高级组合继续按三个角色独立解析。通话及回答提示优先采用用户显式型号。留空时，只有用户选择的供应商与部署默认供应商一致才能使用部署型号，否则使用所选供应商自己的默认型号。单平台始终用固定型号。托管模式使用系统配置，遵循原订阅权限。
+- `voice_presets_v1` 接在 `b2_ledger_hardening` 之后。升级时历史记录默认 `custom`，不复制旧密钥。降级时仅对原平台行将 `is_custom_verified` 和三个角色的有效标志全部置为 false，保留高级组合密文、密文版本和托管开关。旧版保存主题时即使按三个角色重算验证状态，也无法重新启用旧组合。高级组合须重新验证，原 custom 行不变。降级会丢失平台凭据和通话版本，重新升级后须重新输入平台凭据。
 
-## 4. A55 演进说明（有界并行验证）
+## 3. 验证边界
 
-- A55（`codex/rf10-bounded-parallel-validation`）已将 `_validate_provider_keys` 中多个 changed role 的拨测升级为通过 `ProviderValidationService.validate_parallel` 有界并发执行（统一总预算 `TOTAL_TIMEOUT_SECONDS = 10.0` 秒）。
-- 本文第 1.5 节与第 2.2 节第 7 项中的“STT → LLM → TTS 顺序”自 A55 起明确为**确定的调度启动顺序与 422 `detail.providers` 响应字段顺序**，底层网络等待改为并行执行，不再要求串行完成；A54 的 7 类惰性解密边界保持不变。详见 [RF-10 多 Provider 有界并行验证](./RF-10-BOUNDED-PARALLEL-VALIDATION.md)。
+- `test_settings_lazy_decryption.py` 和 `test_settings_parallel_validation.py` 覆盖双向切换、零解密、显式新密钥、超时与错误顺序。
+- `test_voice_presets.py` 以真实 ASGI 路由、模拟数据库和合成凭据覆盖独立读取、旧版密钥草稿、迟到的跨端保存、刷新后切回、纯主题更新、切换失败、准入、就绪、Agent 和回答提示的型号选择。锁语句检查不能替代 PostgreSQL 并发实测。
+- `test_voice_presets_migration.py` 静态检查迁移源码，不导入或调用迁移。独立评审后由主控验证旧行升级、约束拒绝、降级及重新升级。离线测试不证明真实通话效果。

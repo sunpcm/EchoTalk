@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
+import { createDashboardProgress, DashboardProgress } from "@/data/dashboard-progress";
 import { useConversationStore } from "@/store/conversation";
+import { isStartingConversationSession } from "@/store/conversationState";
 import { useAppStore } from "@/store/appStore";
 import { useAssessmentStore } from "@/store/assessment";
 import { RecommendedScenarios } from "./RecommendedScenarios";
@@ -16,9 +18,26 @@ const tDocChat = zhCN.docChat;
 const tDashboard = zhCN.dashboard;
 
 /** Dashboard 视图：推荐场景 + 每日进度 + 技能树 */
-export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function Dashboard({
+  onOpenSettings,
+  progress,
+}: {
+  onOpenSettings: () => void;
+  progress?: ReturnType<typeof createDashboardProgress>;
+}) {
+  const scope = useMemo(() => progress ?? createDashboardProgress(), [progress]);
+  return (
+    <DashboardProgress.Provider value={scope}>
+      <DashboardContent onOpenSettings={onOpenSettings} />
+    </DashboardProgress.Provider>
+  );
+}
+
+function DashboardContent({ onOpenSettings }: { onOpenSettings: () => void }) {
   const knowledgeStates = useAssessmentStore((s) => s.knowledgeStates);
   const fetchKnowledgeStates = useAssessmentStore((s) => s.fetchKnowledgeStates);
+  const starting = useConversationStore(isStartingConversationSession);
+  const sessionGen = useConversationStore((s) => s.sessionGen);
   const error = useConversationStore((s) => s.error);
   const readinessIssue = useConversationStore((s) => s.readinessIssue);
   const readinessNotice = useConversationStore((s) => s.readinessNotice);
@@ -39,7 +58,8 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
         <button
           type="button"
           onClick={onOpenSettings}
-          className="journal-home__settings"
+          disabled={starting}
+          className="journal-home__settings disabled:cursor-not-allowed disabled:opacity-50"
           title={zhCN.settings.title}
           aria-label={zhCN.settings.title}
         >
@@ -52,6 +72,27 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
           </svg>
         </button>
       </header>
+
+      {starting && (
+        <button
+          type="button"
+          data-testid="cancel-dashboard-startup"
+          className="bg-surface text-text-default border-border-soft fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-20 min-h-[44px] -translate-x-1/2 rounded-full border px-5 shadow-lg"
+          onClick={() => {
+            const state = useAppStore.getState();
+            if (
+              state.appView === "dashboard" &&
+              state.sessionGen === sessionGen &&
+              isStartingConversationSession(state)
+            ) {
+              state.goHome();
+            }
+          }}
+        >
+          {zhCN.activeSessions.cancelResume}
+          {recheckingReadiness ? zhCN.practiceReadiness.retry : tConv.startButton}
+        </button>
+      )}
 
       {/* Connection error feedback */}
       {error && !readinessIssue && (
@@ -74,6 +115,7 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
               <button
                 type="button"
                 onClick={onOpenSettings}
+                disabled={starting}
                 className="border-border-soft min-h-[44px] rounded-lg border px-4 py-2"
               >
                 {zhCN.practiceReadiness.openSettings}

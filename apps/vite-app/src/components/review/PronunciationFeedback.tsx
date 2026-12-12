@@ -14,6 +14,8 @@ const t = zhCN.assessment;
 interface PronunciationFeedbackProps {
   assessment: AssessmentResponse | null;
   grammarErrors: GrammarErrorResponse[];
+  practiceSessionId?: string;
+  onPractice?: (error: GrammarErrorResponse) => void;
 }
 
 /** 根据分数返回颜色类 */
@@ -23,7 +25,12 @@ function getScoreColor(score: number): string {
   return "text-danger";
 }
 
-export function PronunciationFeedback({ assessment, grammarErrors }: PronunciationFeedbackProps) {
+export function PronunciationFeedback({
+  assessment,
+  grammarErrors,
+  practiceSessionId,
+  onPractice,
+}: PronunciationFeedbackProps) {
   const scoreColor = assessment ? getScoreColor(assessment.overall_score) : "";
   const hasSyntheticFeedback =
     assessment?.is_synthetic === true || grammarErrors.some((error) => error.is_synthetic);
@@ -49,6 +56,13 @@ export function PronunciationFeedback({ assessment, grammarErrors }: Pronunciati
           <ol className="practice-journal__corrections">
             {grammarErrors.map((err) => {
               const hasCorrection = err.corrected.length > 0;
+              const goal =
+                err.session_id === practiceSessionId &&
+                err.source === "sgec" &&
+                err.is_synthetic === false &&
+                err.practice?.focus_skills.includes(err.skill_tag)
+                  ? err.practice.goal_binding?.goals[0]
+                  : undefined;
 
               return (
                 <li key={err.id} className="practice-journal__correction">
@@ -96,6 +110,14 @@ export function PronunciationFeedback({ assessment, grammarErrors }: Pronunciati
                       </div>
                     ) : null}
                   </dl>
+                  {goal && onPractice ? (
+                    <div className="practice-journal__practice">
+                      <p>{goal.description_zh}</p>
+                      <button type="button" className="btn-primary" onClick={() => onPractice(err)}>
+                        {t.practiceButton}
+                      </button>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}

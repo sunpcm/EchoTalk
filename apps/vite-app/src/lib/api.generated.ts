@@ -33,7 +33,7 @@ export interface paths {
     };
     /**
      * Get Knowledge States
-     * @description 查询当前用户的所有知识状态。
+     * @description 查询本人知识状态。显式选择后，另含只有专项成功记录的技能。
      */
     get: operations["get_knowledge_states_api_assessments_knowledge_states_get"];
     put?: never;
@@ -823,7 +823,7 @@ export interface components {
     };
     /**
      * CurriculumGoalBinding
-     * @description Explicit pilot goal preview for one immutable material version.
+     * @description Explicit goal preview for one immutable material version.
      */
     CurriculumGoalBinding: {
       /** Goals */
@@ -1155,6 +1155,7 @@ export interface components {
       model_version?: string | null;
       /** Original */
       original: string;
+      practice?: components["schemas"]["CurriculumRecommendation"] | null;
       /** Provider */
       provider?: string | null;
       /**
@@ -1202,6 +1203,8 @@ export interface components {
      * @description 知识状态响应（含技能信息）。
      */
     KnowledgeStateResponse: {
+      /** Correction Count */
+      correction_count?: number | null;
       /**
        * Id
        * Format: uuid
@@ -1209,6 +1212,8 @@ export interface components {
       id: string;
       /** P Mastery */
       p_mastery: number;
+      /** Practice Successes */
+      practice_successes?: number | null;
       /** Skill Category */
       skill_category: string;
       /** Skill Id */
@@ -1325,6 +1330,25 @@ export interface components {
       type: string;
     };
     /**
+     * PracticeProgressResponse
+     * @description 学生有专项成功记录，但还没有该技能的 BKT 状态。
+     */
+    PracticeProgressResponse: {
+      /** Correction Count */
+      correction_count: number;
+      /** Practice Successes */
+      practice_successes: number;
+      /**
+       * Skill Category
+       * @constant
+       */
+      skill_category: "grammar";
+      /** Skill Id */
+      skill_id: string;
+      /** Skill Name */
+      skill_name: string;
+    };
+    /**
      * PronunciationAssessmentExport
      * @description Pronunciation assessment fields without provider response internals.
      */
@@ -1358,6 +1382,18 @@ export interface components {
       session_id: string;
       /** Source */
       source: string;
+    };
+    /** ProviderValidationFailure */
+    ProviderValidationFailure: {
+      /**
+       * Code
+       * @constant
+       */
+      code: "provider_key_validation_failed";
+      /** Providers */
+      providers: {
+        [key: string]: string;
+      };
     };
     /**
      * ReadinessResponse
@@ -1502,6 +1538,18 @@ export interface components {
       token: string;
       /** Ws Url */
       ws_url: string;
+    };
+    /** SettingsConflictResponse */
+    SettingsConflictResponse: {
+      detail: components["schemas"]["VoiceRevisionConflict"];
+    };
+    /** SettingsValidationResponse */
+    SettingsValidationResponse: {
+      /** Detail */
+      detail:
+        | "Invalid settings."
+        | components["schemas"]["VoiceClientUpdate"]
+        | components["schemas"]["ProviderValidationFailure"];
     };
     /**
      * SkillResponse
@@ -1699,6 +1747,11 @@ export interface components {
        */
       has_llm_key: boolean;
       /**
+       * Has Platform Key
+       * @default false
+       */
+      has_platform_key: boolean;
+      /**
        * Has Stt Key
        * @default false
        */
@@ -1728,6 +1781,12 @@ export interface components {
        * @enum {string}
        */
       llm_status: "verified" | "error" | "unconfigured";
+      /**
+       * Platform Status
+       * @default unconfigured
+       * @enum {string}
+       */
+      platform_status: "verified" | "error" | "unconfigured";
       /** Stt Provider */
       stt_provider?: string | null;
       /**
@@ -1755,6 +1814,17 @@ export interface components {
        * @enum {string}
        */
       tts_status: "verified" | "error" | "unconfigured";
+      /**
+       * Voice Preset
+       * @default custom
+       * @enum {string}
+       */
+      voice_preset: "custom" | "siliconflow" | "openrouter";
+      /**
+       * Voice Revision
+       * @default 0
+       */
+      voice_revision: number;
     };
     /**
      * UserSettingsUpdate
@@ -1769,6 +1839,8 @@ export interface components {
       llm_model?: string | null;
       /** Llm Provider */
       llm_provider?: ("siliconflow" | "openrouter") | null;
+      /** Platform Key */
+      platform_key?: string | null;
       /** Stt Key */
       stt_key?: string | null;
       /** Stt Provider */
@@ -1779,6 +1851,13 @@ export interface components {
       tts_key?: string | null;
       /** Tts Provider */
       tts_provider?: "cartesia" | null;
+      /** Voice Preset */
+      voice_preset?: ("custom" | "siliconflow" | "openrouter") | null;
+      /**
+       * Voice Revision
+       * @default 0
+       */
+      voice_revision: number;
     };
     /** ValidationError */
     ValidationError: {
@@ -1792,6 +1871,24 @@ export interface components {
       msg: string;
       /** Error Type */
       type: string;
+    };
+    /** VoiceClientUpdate */
+    VoiceClientUpdate: {
+      /**
+       * Code
+       * @constant
+       */
+      code: "voice_client_update_required";
+      /** Message */
+      message: string;
+    };
+    /** VoiceRevisionConflict */
+    VoiceRevisionConflict: {
+      /**
+       * Code
+       * @constant
+       */
+      code: "voice_settings_conflict";
     };
     /**
      * WeeklyGrammarItem
@@ -1911,7 +2008,9 @@ export interface operations {
   };
   get_knowledge_states_api_assessments_knowledge_states_get: {
     parameters: {
-      query?: never;
+      query?: {
+        include_practice?: boolean;
+      };
       header?: {
         authorization?: string | null;
       };
@@ -1926,7 +2025,10 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["KnowledgeStateResponse"][];
+          "application/json": (
+            | components["schemas"]["KnowledgeStateResponse"]
+            | components["schemas"]["PracticeProgressResponse"]
+          )[];
         };
       };
       /** @description Validation Error */
@@ -2865,13 +2967,22 @@ export interface operations {
           "application/json": components["schemas"]["UserSettingsResponse"];
         };
       };
-      /** @description Validation Error */
+      /** @description Voice settings changed. Reload before saving. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingsConflictResponse"];
+        };
+      };
+      /** @description Settings rejected. Raw input is omitted. */
       422: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/json": components["schemas"]["SettingsValidationResponse"];
         };
       };
     };

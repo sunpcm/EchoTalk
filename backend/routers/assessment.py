@@ -3,22 +3,32 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser
 from database import get_db
 from dependencies import get_current_user
 from models.exercise import GrammarError, PronunciationAssessment
+from models.goal_evaluation import (
+    GoalEvaluationResult,
+    GoalResult,
+    GoalRun,
+    GoalRunStatus,
+)
 from models.knowledge import KnowledgeState, Skill
-from models.session import Session
+from models.learning_event import LearningEvent
+from models.session import Session, SessionStatus
 from schemas.assessment import (
     AssessmentResponse,
     GrammarErrorResponse,
     KnowledgeStateResponse,
+    PracticeProgressResponse,
     SkillResponse,
     WeeklyGrammarSummary,
 )
+from services.curriculum_recommendations import practice_for
+from services.practice_goals import PRACTICE_SKILLS
 from services.weekly_grammar_queries import query_weekly_grammar
 
 router = APIRouter()
@@ -29,25 +39,79 @@ router = APIRouter()
 
 @router.get(
     "/assessments/knowledge/states",
-    response_model=list[KnowledgeStateResponse],
+    response_model=list[KnowledgeStateResponse | PracticeProgressResponse],
 )
 async def get_knowledge_states(
+    include_practice: bool = False,
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """查询当前用户的所有知识状态。"""
+    """查询本人知识状态。显式选择后，另含只有专项成功记录的技能。"""
     user_id = current_user.id
+    # Separate successful target use from grammar observations. No zero-error
+    # inference and no mutation of the versioned BKT ledger on reads.
+    errors = (
+        select(LearningEvent.skill_id, func.count().label("n"))
+        .where(
+            LearningEvent.user_id == user_id,
+            LearningEvent.event_type == "grammar_observation",
+            LearningEvent.is_synthetic.is_(False),
+        )
+        .group_by(LearningEvent.skill_id)
+        .subquery()
+    )
+    target_skill = case(PRACTICE_SKILLS, value=GoalEvaluationResult.goal_id)
+    successes = (
+        select(
+            target_skill.label("skill_id"),
+            func.count(func.distinct(Session.id)).label("n"),
+        )
+        .select_from(Session)
+        .join(GoalRun, GoalRun.session_id == Session.id)
+        .join(GoalEvaluationResult, GoalEvaluationResult.run_id == GoalRun.id)
+        .where(
+            Session.user_id == user_id,
+            Session.status == SessionStatus.completed,
+            GoalRun.status == GoalRunStatus.succeeded,
+            GoalEvaluationResult.goal_id.in_(PRACTICE_SKILLS),
+            GoalEvaluationResult.goal_version == 1,
+            GoalEvaluationResult.result == GoalResult.achieved,
+        )
+        .group_by(target_skill)
+        .subquery()
+    )
     stmt = (
-        select(KnowledgeState, Skill)
-        .join(Skill, KnowledgeState.skill_id == Skill.id)
-        .where(KnowledgeState.user_id == user_id)
+        select(KnowledgeState, Skill, errors.c.n, successes.c.n)
+        .select_from(Skill)
+        .outerjoin(
+            KnowledgeState,
+            and_(
+                KnowledgeState.skill_id == Skill.id, KnowledgeState.user_id == user_id
+            ),
+        )
+        .outerjoin(errors, errors.c.skill_id == Skill.id)
+        .outerjoin(successes, successes.c.skill_id == Skill.id)
+        .where(
+            or_(
+                KnowledgeState.id.is_not(None),
+                successes.c.n.is_not(None) if include_practice else False,
+            )
+        )
         .order_by(Skill.category, Skill.id)
     )
     result = await db.execute(stmt)
     rows = result.all()
 
     return [
-        KnowledgeStateResponse(
+        PracticeProgressResponse(
+            skill_id=skill.id,
+            skill_name=skill.name,
+            skill_category=skill.category,
+            correction_count=corrections or 0,
+            practice_successes=completed,
+        )
+        if state is None
+        else KnowledgeStateResponse(
             id=state.id,
             user_id=state.user_id,
             skill_id=state.skill_id,
@@ -55,8 +119,14 @@ async def get_knowledge_states(
             skill_category=skill.category,
             p_mastery=state.p_mastery,
             updated_at=state.updated_at,
+            correction_count=(corrections or 0)
+            if skill.category == "grammar"
+            else None,
+            practice_successes=(completed or 0)
+            if skill.category == "grammar"
+            else None,
         )
-        for state, skill in rows
+        for state, skill, corrections, completed in rows
     ]
 
 
@@ -148,7 +218,13 @@ async def get_grammar_errors(
     )
     result = await db.execute(stmt)
     errors = result.scalars().all()
-    return errors
+    response = []
+    for error in errors:
+        item = GrammarErrorResponse.model_validate(error)
+        if not item.is_synthetic and item.source == "sgec":
+            item.practice = practice_for(item.skill_tag)
+        response.append(item)
+    return response
 
 
 # ─── 工具函数 ───

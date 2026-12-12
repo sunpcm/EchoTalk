@@ -2,7 +2,8 @@
  * 显式恢复已有记录：确认意图绑定认证代际，结果只认 resumeSession 的返回值。
  */
 
-import { useRef, useState, type RefObject } from "react";
+import { useContext, useRef, useState, type RefObject } from "react";
+import { DashboardProgress } from "@/data/dashboard-progress";
 import { useConversationStore } from "@/store/conversation";
 import type { ActiveSessionList } from "./useActiveSessionList";
 import {
@@ -39,6 +40,7 @@ export function useSessionResumeFlow(
   list: ActiveSessionList,
   isStarting: boolean,
 ): SessionResumeFlow {
+  const progress = useContext(DashboardProgress);
   const resumeSession = useConversationStore((s) => s.resumeSession);
 
   const [resumingConfirmId, setResumingConfirmId] = useState<string | null>(null);
@@ -56,7 +58,8 @@ export function useSessionResumeFlow(
       return false;
     }
     const identity = captureAuthIdentity();
-    if (!identity) {
+    // 首页重新挂载后，之前发出的结束请求仍属于同一账号代际和会话。
+    if (!identity || progress?.isEnding({ ...identity, sessionId })) {
       return false;
     }
     requestIdRef.current++;
@@ -94,8 +97,8 @@ export function useSessionResumeFlow(
       return;
     }
 
-    // 4. 校验目标仍属于当前列表
-    if (!list.hasSession(targetSessionId)) {
+    // 4. 提交时再次核对目标仍在列表中，且没有同目标的结束请求。
+    if (progress?.isEnding(intent) || !list.hasSession(targetSessionId)) {
       return;
     }
 

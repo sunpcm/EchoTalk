@@ -24,6 +24,7 @@ from utils.crypto import (
     decrypt_api_key,
     encrypt_api_key,
 )
+from voice_presets import platform_verified, saved_preset
 
 
 def get_key_status(has_key: bool, is_valid: bool | None) -> str:
@@ -80,9 +81,19 @@ def build_user_settings_response(
     has_llm = row.encrypted_llm_key is not None
     has_tts = row.encrypted_tts_key is not None
 
+    preset = saved_preset(row)
+    has_platform = preset != "custom" and bool(
+        getattr(row, "encrypted_platform_key", None)
+    )
+    platform_valid = has_platform and platform_verified(row)
     return UserSettingsResponse(
+        voice_revision=_stored_revision(row),
+        voice_preset=preset,
+        has_platform_key=has_platform,
+        platform_status=get_key_status(has_platform, platform_valid),
         is_custom_mode=row.is_custom_mode,
-        is_custom_verified=row.is_custom_verified,
+        is_custom_verified=row.is_custom_verified
+        and (preset == "custom" or platform_valid),
         subscription_tier=tier,
         theme=row.theme if getattr(row, "theme", None) else "warm",
         stt_provider=row.stt_provider.value if row.stt_provider else None,
@@ -110,6 +121,120 @@ def validate_custom_mode_permission(
             )
 
 
+_ROLES = ("stt", "llm", "tts")
+_ROLE_FIELDS = {
+    "stt_provider",
+    "llm_provider",
+    "tts_provider",
+    "llm_model",
+    "stt_key",
+    "llm_key",
+    "tts_key",
+}
+
+
+def _stored_revision(row: UserSettings) -> int:
+    # A first insert receives its SQLAlchemy defaults only at flush.
+    return getattr(row, "voice_revision", None) or 0
+
+
+def _writes_voice_settings(body: UserSettingsUpdate) -> bool:
+    return any(
+        getattr(body, field) is not None
+        for field in body.model_fields_set - {"theme", "voice_revision"}
+    )
+
+
+def check_voice_revision(row: UserSettings, body: UserSettingsUpdate) -> None:
+    """Compare after locking and refreshing. Omitted versions start at zero."""
+    if (
+        not _writes_voice_settings(body)
+        and "voice_revision" not in body.model_fields_set
+    ):
+        return
+    if body.voice_revision != _stored_revision(row):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "voice_settings_conflict"},
+        )
+
+
+def _reject(failures: dict[str, str]) -> None:
+    raise HTTPException(
+        status_code=422,
+        detail={"code": "provider_key_validation_failed", "providers": failures},
+    )
+
+
+def _check_update_target(row: UserSettings, body: UserSettingsUpdate) -> str:
+    """Reject ambiguous writes before validation, encryption or any upstream I/O."""
+    check_voice_revision(row, body)
+    # Old clients can submit an earlier provider's draft even with an explicit
+    # provider. Never probe that draft, including first saves and same-provider PUTs.
+    if body.llm_key is not None and (
+        body.is_custom_mode is not True
+        or body.voice_preset != "custom"
+        or body.llm_provider is None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "voice_client_update_required",
+                "message": "请更新客户端后重新选择供应商并输入密钥。",
+            },
+        )
+    current = saved_preset(row)
+    target = body.voice_preset or current
+    role_fields = body.model_fields_set & _ROLE_FIELDS
+
+    if body.is_custom_mode is False and (
+        role_fields or body.voice_preset is not None or body.platform_key is not None
+    ):
+        _reject({"platform": "conflicting_settings"})
+    if body.voice_preset is not None and body.is_custom_mode is not True:
+        _reject({"platform": "conflicting_settings"})
+    if body.platform_key is not None and body.voice_preset in (None, "custom"):
+        _reject({"platform": "missing_provider"})
+    if (
+        current != "custom"
+        and body.voice_preset is None
+        and (role_fields or body.is_custom_mode is True)
+    ):
+        _reject({"platform": "preset_required"})
+    if target != "custom":
+        if body.platform_key is not None and (
+            not body.platform_key.isascii()
+            or not body.platform_key.isprintable()
+            or " " in body.platform_key
+        ):
+            _reject({"platform": "invalid_key"})
+        if role_fields:
+            _reject({"platform": "conflicting_settings"})
+        if (
+            body.voice_preset
+            and body.platform_key is None
+            and (current != target or not platform_verified(row))
+        ):
+            _reject({"platform": "missing_key"})
+        return target
+
+    if current != "custom" and not all(
+        getattr(body, f"{role}_provider") for role in _ROLES
+    ):
+        _reject({"platform": "custom_settings_required"})
+    for role in _ROLES:
+        requested = getattr(body, f"{role}_provider")
+        previous = getattr(row, f"{role}_provider")
+        if (
+            requested is not None
+            and requested != getattr(previous, "value", previous)
+            and getattr(body, f"{role}_key") is None
+            and getattr(row, f"encrypted_{role}_key") is not None
+        ):
+            _reject({role: "missing_key"})
+    return target
+
+
 async def validate_provider_keys(
     row: UserSettings,
     body: UserSettingsUpdate,
@@ -118,98 +243,43 @@ async def validate_provider_keys(
     encrypt_fn: Callable[[str], EncryptedCredential] | None = None,
     validation_service: type[ProviderValidationService] | Any = None,
 ) -> tuple[bool, bool, bool]:
-    """校验各种 provider key 是否有效。如有不合法的 provider key，抛出 422 异常。
+    """Only explicitly supplied, provider-bound keys may reach a validation call."""
+    service = validation_service or ProviderValidationService
+    target = _check_update_target(row, body)
+    valid = {role: bool(getattr(row, f"{role}_is_valid", False)) for role in _ROLES}
+    pending: list[tuple[str, str, str]] = []
+    if target != "custom":
+        if body.platform_key is not None:
+            pending.append(("platform", target, body.platform_key))
+    else:
+        for role in _ROLES:
+            previous = getattr(row, f"{role}_provider")
+            old_id = getattr(previous, "value", previous)
+            provider = getattr(body, f"{role}_provider") or old_id
+            key = getattr(body, f"{role}_key")
+            if provider != old_id:
+                valid[role] = False
+            if key is not None:
+                if not provider:
+                    _reject({role: "missing_provider"})
+                pending.append((role, provider, key))
+            elif saved_preset(row) != "custom" and (
+                not valid[role] or not getattr(row, f"encrypted_{role}_key")
+            ):
+                _reject({role: "missing_key"})
 
-    返回 tuple: (stt_valid, llm_valid, tts_valid)
-    """
-    val_service = (
-        validation_service
-        if validation_service is not None
-        else ProviderValidationService
-    )
-
-    stt_p_old = row.stt_provider.value if row.stt_provider else None
-    llm_p_old = row.llm_provider.value if row.llm_provider else None
-    tts_p_old = row.tts_provider.value if row.tts_provider else None
-
-    stt_changed = (
-        body.stt_provider is not None and body.stt_provider != stt_p_old
-    ) or (body.stt_key is not None)
-    llm_changed = (
-        body.llm_provider is not None and body.llm_provider != llm_p_old
-    ) or (body.llm_key is not None)
-    tts_changed = (
-        body.tts_provider is not None and body.tts_provider != tts_p_old
-    ) or (body.tts_key is not None)
-
-    stt_valid = getattr(row, "stt_is_valid", False) if not stt_changed else False
-    llm_valid = getattr(row, "llm_is_valid", False) if not llm_changed else False
-    tts_valid = getattr(row, "tts_is_valid", False) if not tts_changed else False
-
-    to_validate: list[tuple[str, str, str]] = []
-
-    if stt_changed:
-        stt_p = body.stt_provider or stt_p_old
-        stt_k = (
-            body.stt_key
-            if body.stt_key is not None
-            else decrypt_and_rotate(
-                row, "stt", decrypt_fn=decrypt_fn, encrypt_fn=encrypt_fn
-            )
-        )
-        if stt_p and stt_k:
-            to_validate.append(("stt", stt_p, stt_k))
-
-    if llm_changed:
-        llm_p = body.llm_provider or llm_p_old
-        llm_k = (
-            body.llm_key
-            if body.llm_key is not None
-            else decrypt_and_rotate(
-                row, "llm", decrypt_fn=decrypt_fn, encrypt_fn=encrypt_fn
-            )
-        )
-        if llm_p and llm_k:
-            to_validate.append(("llm", llm_p, llm_k))
-
-    if tts_changed:
-        tts_p = body.tts_provider or tts_p_old
-        tts_k = (
-            body.tts_key
-            if body.tts_key is not None
-            else decrypt_and_rotate(
-                row, "tts", decrypt_fn=decrypt_fn, encrypt_fn=encrypt_fn
-            )
-        )
-        if tts_p and tts_k:
-            to_validate.append(("tts", tts_p, tts_k))
-
-    validation_failures: dict[str, str] = {}
-    if to_validate:
-        results = await val_service.validate_parallel(to_validate)
-        for role in ("stt", "llm", "tts"):
-            if role in results:
-                res = as_validation_result(results[role])
-                if res.ok:
-                    if role == "stt":
-                        stt_valid = True
-                    elif role == "llm":
-                        llm_valid = True
-                    elif role == "tts":
-                        tts_valid = True
-                else:
-                    validation_failures[role] = res.code
-
-    if validation_failures:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "provider_key_validation_failed",
-                "providers": validation_failures,
-            },
-        )
-
-    return bool(stt_valid), bool(llm_valid), bool(tts_valid)
+    if pending:
+        results = await service.validate_parallel(pending)
+        failures = {}
+        for role, _, _ in pending:
+            result = as_validation_result(results.get(role, False))
+            if not result.ok:
+                failures[role] = result.code
+            elif role != "platform":
+                valid[role] = True
+        if failures:
+            _reject(failures)
+    return valid["stt"], valid["llm"], valid["tts"]
 
 
 def apply_settings_update(
@@ -224,39 +294,65 @@ def apply_settings_update(
     """按请求更新 UserSettings 行属性并加密存放 API key。"""
     _encrypt = encrypt_fn if encrypt_fn is not None else encrypt_api_key
 
-    row.stt_is_valid = stt_valid
-    row.llm_is_valid = llm_valid
-    row.tts_is_valid = tts_valid
-
-    row.is_custom_verified = bool(
-        row.stt_is_valid and row.llm_is_valid and row.tts_is_valid
-    )
-
+    target = _check_update_target(row, body)
+    # Prepare the full batch before touching the locked row. Even a local
+    # encryption failure must leave the original revision and credentials intact.
+    roles = _ROLES if target == "custom" else ("platform",)
+    replacements = {
+        role: _encrypt(key)
+        for role in roles
+        if (key := getattr(body, f"{role}_key")) is not None
+    }
+    for role, encrypted in replacements.items():
+        setattr(row, f"encrypted_{role}_key", encrypted.ciphertext)
+        setattr(row, f"{role}_key_version", encrypted.key_version)
+    if _writes_voice_settings(body):
+        row.voice_revision = body.voice_revision + 1
     if body.is_custom_mode is not None:
         row.is_custom_mode = body.is_custom_mode
     if body.theme is not None:
         row.theme = body.theme
+
+    if target != "custom":
+        if "platform" in replacements:
+            row.platform_is_valid = True
+            row.voice_preset = target
+        if body.voice_preset is not None:
+            row.is_custom_verified = platform_verified(row)
+        return
+
+    if body.voice_preset is None and not any(
+        getattr(body, field) is not None for field in _ROLE_FIELDS - {"llm_model"}
+    ):
+        # Preferences must not re-enable a combination disabled on rollback.
+        if body.llm_model is not None:
+            row.llm_model = body.llm_model
+        return
+    if body.voice_preset == "custom":
+        row.voice_preset = "custom"
+        row.encrypted_platform_key = None
+        row.platform_key_version = None
+        row.platform_is_valid = False
+    row.stt_is_valid = stt_valid
+    row.llm_is_valid = llm_valid
+    row.tts_is_valid = tts_valid
+    row.is_custom_verified = bool(stt_valid and llm_valid and tts_valid)
+
     if body.stt_provider is not None:
         row.stt_provider = STTProvider(body.stt_provider)
     if body.llm_provider is not None:
+        if row.llm_provider != body.llm_provider:
+            # A stale client may submit the old model along with the new provider.
+            row.llm_model = body.llm_model if body.llm_model != row.llm_model else None
+            if body.llm_key is None:
+                row.llm_key_version = None
+        elif body.llm_model is not None:
+            row.llm_model = body.llm_model
         row.llm_provider = LLMProvider(body.llm_provider)
-    if body.llm_model is not None:
+    elif body.llm_model is not None:
         row.llm_model = body.llm_model
     if body.tts_provider is not None:
         row.tts_provider = TTSProvider(body.tts_provider)
-
-    if body.stt_key is not None:
-        encrypted = _encrypt(body.stt_key)
-        row.encrypted_stt_key = encrypted.ciphertext
-        row.stt_key_version = encrypted.key_version
-    if body.llm_key is not None:
-        encrypted = _encrypt(body.llm_key)
-        row.encrypted_llm_key = encrypted.ciphertext
-        row.llm_key_version = encrypted.key_version
-    if body.tts_key is not None:
-        encrypted = _encrypt(body.tts_key)
-        row.encrypted_tts_key = encrypted.ciphertext
-        row.tts_key_version = encrypted.key_version
 
 
 class UserSettingsService:
@@ -266,6 +362,7 @@ class UserSettingsService:
     decrypt_and_rotate = staticmethod(decrypt_and_rotate)
     as_validation_result = staticmethod(as_validation_result)
     build_user_settings_response = staticmethod(build_user_settings_response)
+    check_voice_revision = staticmethod(check_voice_revision)
     validate_custom_mode_permission = staticmethod(validate_custom_mode_permission)
     validate_provider_keys = staticmethod(validate_provider_keys)
     apply_settings_update = staticmethod(apply_settings_update)

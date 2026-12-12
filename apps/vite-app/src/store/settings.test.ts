@@ -3,7 +3,8 @@ import { useSettingsStore, readStoredTheme, applyThemeAttr, THEME_STORAGE_KEY } 
 import * as api from "@/lib/api";
 import * as auth from "@/lib/auth";
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async () => ({
+  ApiError: (await import("@/lib/api/client")).ApiError,
   getUserSettings: vi.fn(),
   updateUserSettings: vi.fn(),
 }));
@@ -71,6 +72,50 @@ describe("settings store & theme helpers", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+
+  it.each([
+    [new api.ApiError(409, "conflict"), "conflict"],
+    [new Error("response lost"), "unknown"],
+    [new api.ApiError(503, "unavailable"), "unknown"],
+  ] as const)(
+    "blocks voice updates after %s until GET succeeds, independent of theme sync",
+    async (failure, reason) => {
+      const cached = makeUserSettings({ voice_revision: 3 });
+      useSettingsStore.setState({ settings: cached });
+      const store = useSettingsStore.getState();
+      const write = { is_custom_mode: false, voice_revision: 3 };
+      const update = vi.mocked(api.updateUserSettings).mockRejectedValueOnce(failure);
+      expect((await store.updateSettings(write)).success).toBe(false);
+      expect(useSettingsStore.getState().voiceReloadReason).toBe(reason);
+      expect((await store.updateSettings(write)).success).toBe(false);
+      expect(update).toHaveBeenCalledTimes(1);
+
+      update.mockResolvedValueOnce(makeUserSettings({ theme: "cool", voice_revision: 8 }));
+      store.setTheme("cool");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(update).toHaveBeenLastCalledWith({ theme: "cool" });
+      expect(useSettingsStore.getState().settings?.voice_revision).toBe(3);
+      expect(useSettingsStore.getState().voiceReloadReason).toBe(reason);
+      vi.mocked(api.getUserSettings).mockRejectedValueOnce(new Error("offline"));
+      await store.fetchSettings();
+      expect(useSettingsStore.getState().voiceReloadReason).toBe("read");
+      expect((await store.updateSettings(write)).success).toBe(false);
+      expect(update).toHaveBeenCalledTimes(2);
+
+      vi.mocked(api.getUserSettings).mockResolvedValueOnce(makeUserSettings({ voice_revision: 8 }));
+      const reading = store.fetchSettings();
+      expect((await store.updateSettings(write)).success).toBe(false);
+      await reading;
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(useSettingsStore.getState().voiceReloadReason).toBeNull();
+      update.mockResolvedValueOnce(makeUserSettings({ voice_revision: 9, is_custom_mode: false }));
+      expect(await store.updateSettings({ ...write, voice_revision: 8 })).toEqual({
+        success: true,
+      });
+      expect(update).toHaveBeenLastCalledWith({ is_custom_mode: false, voice_revision: 8 });
+      expect(useSettingsStore.getState().settings?.voice_revision).toBe(9);
+    },
+  );
 
   it("setTheme updates store, localStorage, document attribute and calls updateUserSettings after debounce", async () => {
     vi.mocked(api.updateUserSettings).mockResolvedValue({
@@ -625,6 +670,9 @@ describe("settings store & theme helpers", () => {
       await expect(
         useSettingsStore.getState().updateSettings({
           is_custom_mode: true,
+          voice_preset: "custom",
+          llm_provider: "siliconflow",
+          voice_revision: 0,
           llm_key: "rejected-value",
         }),
       ).resolves.toEqual({

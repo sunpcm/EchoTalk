@@ -1,11 +1,12 @@
 /**
  * 技能树组件。
- * 将 BKT 知识状态按 grammar / pronunciation 分组，展示进度条和掌握度。
+ * 语法账本只记录纠错，单独展示冻结目标的成功次数。
  */
 
 import React from "react";
 import type { KnowledgeStateResponse } from "@/lib/api";
 import { zhCN } from "@/i18n/zh-CN";
+import { resolveSkillLabel } from "@/i18n/skillLabels";
 
 const t = zhCN.assessment;
 
@@ -25,6 +26,30 @@ function groupByCategory(
 }
 
 function SkillRow({ state }: { state: KnowledgeStateResponse }) {
+  if (state.skill_category === "grammar") {
+    const successes = state.practice_successes ?? 0;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
+        <span className="text-text-default">
+          {resolveSkillLabel(state.skill_id, () => state.skill_name)}
+        </span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {state.correction_count != null && (
+            <span className="text-text-muted text-xs">
+              {t.correctionCount.replace("{count}", String(state.correction_count))}
+            </span>
+          )}
+          <span className={successes ? "text-success-text" : "text-text-muted"}>
+            {successes > 0
+              ? t.practiceSuccesses.replace("{count}", String(successes))
+              : state.correction_count
+                ? t.practiceSuggested
+                : t.practiceUnobserved}
+          </span>
+        </div>
+      </div>
+    );
+  }
   const pct = Math.round(state.p_mastery * 100);
   const mastered = state.p_mastery >= 0.95;
   const barColor = mastered
@@ -81,6 +106,11 @@ export function SkillTree({ states }: SkillTreeProps) {
             <h3 className="text-text-faint mb-3 text-sm font-semibold tracking-wide uppercase">
               {category === "pronunciation" ? t.pronunciation : t.grammar}
             </h3>
+            {category === "grammar" && (
+              <p className="text-text-muted mb-3 text-xs leading-relaxed">
+                {t.grammarEvidenceHint}
+              </p>
+            )}
             <div className="space-y-3">
               {skills.map((state) => (
                 <SkillRow key={state.skill_id} state={state} />

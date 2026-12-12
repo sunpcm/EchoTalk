@@ -474,7 +474,7 @@
         "type": "object"
       },
       "CurriculumGoalBinding": {
-        "description": "Explicit pilot goal preview for one immutable material version.",
+        "description": "Explicit goal preview for one immutable material version.",
         "properties": {
           "goals": {
             "items": {
@@ -1292,6 +1292,16 @@
             "title": "Original",
             "type": "string"
           },
+          "practice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurriculumRecommendation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "provider": {
             "anyOf": [
               {
@@ -1391,6 +1401,18 @@
       "KnowledgeStateResponse": {
         "description": "知识状态响应（含技能信息）。",
         "properties": {
+          "correction_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Count"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -1399,6 +1421,18 @@
           "p_mastery": {
             "title": "P Mastery",
             "type": "number"
+          },
+          "practice_successes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practice Successes"
           },
           "skill_category": {
             "title": "Skill Category",
@@ -1821,6 +1855,44 @@
         "title": "PhonemeAlignmentItem",
         "type": "object"
       },
+      "PracticeProgressResponse": {
+        "additionalProperties": false,
+        "description": "学生有专项成功记录，但还没有该技能的 BKT 状态。",
+        "properties": {
+          "correction_count": {
+            "minimum": 0.0,
+            "title": "Correction Count",
+            "type": "integer"
+          },
+          "practice_successes": {
+            "minimum": 1.0,
+            "title": "Practice Successes",
+            "type": "integer"
+          },
+          "skill_category": {
+            "const": "grammar",
+            "title": "Skill Category",
+            "type": "string"
+          },
+          "skill_id": {
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "skill_name": {
+            "title": "Skill Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_id",
+          "skill_name",
+          "skill_category",
+          "correction_count",
+          "practice_successes"
+        ],
+        "title": "PracticeProgressResponse",
+        "type": "object"
+      },
       "PronunciationAssessmentExport": {
         "description": "Pronunciation assessment fields without provider response internals.",
         "properties": {
@@ -1905,6 +1977,28 @@
           "created_at"
         ],
         "title": "PronunciationAssessmentExport",
+        "type": "object"
+      },
+      "ProviderValidationFailure": {
+        "properties": {
+          "code": {
+            "const": "provider_key_validation_failed",
+            "title": "Code",
+            "type": "string"
+          },
+          "providers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Providers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "code",
+          "providers"
+        ],
+        "title": "ProviderValidationFailure",
         "type": "object"
       },
       "ReadinessResponse": {
@@ -2206,6 +2300,42 @@
           "ws_url"
         ],
         "title": "SessionTokenResponse",
+        "type": "object"
+      },
+      "SettingsConflictResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/VoiceRevisionConflict"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "SettingsConflictResponse",
+        "type": "object"
+      },
+      "SettingsValidationResponse": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "const": "Invalid settings.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/VoiceClientUpdate"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderValidationFailure"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "SettingsValidationResponse",
         "type": "object"
       },
       "SkillResponse": {
@@ -2641,6 +2771,11 @@
             "title": "Has Llm Key",
             "type": "boolean"
           },
+          "has_platform_key": {
+            "default": false,
+            "title": "Has Platform Key",
+            "type": "boolean"
+          },
           "has_stt_key": {
             "default": false,
             "title": "Has Stt Key",
@@ -2691,6 +2826,16 @@
               "unconfigured"
             ],
             "title": "Llm Status",
+            "type": "string"
+          },
+          "platform_status": {
+            "default": "unconfigured",
+            "enum": [
+              "verified",
+              "error",
+              "unconfigured"
+            ],
+            "title": "Platform Status",
             "type": "string"
           },
           "stt_provider": {
@@ -2749,12 +2894,29 @@
             ],
             "title": "Tts Status",
             "type": "string"
+          },
+          "voice_preset": {
+            "default": "custom",
+            "enum": [
+              "custom",
+              "siliconflow",
+              "openrouter"
+            ],
+            "title": "Voice Preset",
+            "type": "string"
+          },
+          "voice_revision": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Voice Revision",
+            "type": "integer"
           }
         },
         "title": "UserSettingsResponse",
         "type": "object"
       },
       "UserSettingsUpdate": {
+        "additionalProperties": false,
         "description": "PUT /api/user/settings 请求体。所有字段可选，仅更新提供的字段。",
         "properties": {
           "is_custom_mode": {
@@ -2782,6 +2944,7 @@
           "llm_model": {
             "anyOf": [
               {
+                "maxLength": 100,
                 "type": "string"
               },
               {
@@ -2804,6 +2967,18 @@
               }
             ],
             "title": "Llm Provider"
+          },
+          "platform_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform Key",
+            "writeOnly": true
           },
           "stt_key": {
             "anyOf": [
@@ -2866,6 +3041,28 @@
               }
             ],
             "title": "Tts Provider"
+          },
+          "voice_preset": {
+            "anyOf": [
+              {
+                "enum": [
+                  "custom",
+                  "siliconflow",
+                  "openrouter"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Preset"
+          },
+          "voice_revision": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Voice Revision",
+            "type": "integer"
           }
         },
         "title": "UserSettingsUpdate",
@@ -2909,6 +3106,39 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VoiceClientUpdate": {
+        "properties": {
+          "code": {
+            "const": "voice_client_update_required",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "VoiceClientUpdate",
+        "type": "object"
+      },
+      "VoiceRevisionConflict": {
+        "properties": {
+          "code": {
+            "const": "voice_settings_conflict",
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "VoiceRevisionConflict",
         "type": "object"
       },
       "WeeklyGrammarItem": {
@@ -3120,9 +3350,19 @@
     },
     "/api/assessments/knowledge/states": {
       "get": {
-        "description": "查询当前用户的所有知识状态。",
+        "description": "查询本人知识状态。显式选择后，另含只有专项成功记录的技能。",
         "operationId": "get_knowledge_states_api_assessments_knowledge_states_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "include_practice",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Practice",
+              "type": "boolean"
+            }
+          },
           {
             "in": "header",
             "name": "authorization",
@@ -3146,7 +3386,14 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/KnowledgeStateResponse"
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/KnowledgeStateResponse"
+                      },
+                      {
+                        "$ref": "#/components/schemas/PracticeProgressResponse"
+                      }
+                    ]
                   },
                   "title": "Response Get Knowledge States Api Assessments Knowledge States Get",
                   "type": "array"
@@ -5014,15 +5261,25 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsConflictResponse"
+                }
+              }
+            },
+            "description": "Voice settings changed. Reload before saving."
+          },
           "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/SettingsValidationResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Settings rejected. Raw input is omitted."
           }
         },
         "summary": "Update User Settings",

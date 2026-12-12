@@ -3,10 +3,13 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import lazyload
 
 from auth import AuthIdentity, CurrentUser
 from database import get_db
@@ -19,7 +22,12 @@ from models.user import (
     User,
     UserSettings,
 )
-from schemas.user import UserSettingsResponse, UserSettingsUpdate
+from schemas.user import (
+    SettingsConflictResponse,
+    SettingsValidationResponse,
+    UserSettingsResponse,
+    UserSettingsUpdate,
+)
 from schemas.user_account_deletion import UserAccountDeletionResponse
 from schemas.user_data_export import (
     UserDataExport,
@@ -47,7 +55,25 @@ from services.validation_service import (
 )
 from utils.crypto import decrypt_api_key, encrypt_api_key
 
+
+class _SettingsWriteRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def settings_handler(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                # Pydantic errors may include the entire raw body, even for bad JSON.
+                raise HTTPException(
+                    status_code=422, detail="Invalid settings."
+                ) from None
+
+        return settings_handler
+
+
 router = APIRouter()
+_settings_write = APIRouter(route_class=_SettingsWriteRoute)
 logger = logging.getLogger(__name__)
 USER_ACCOUNT_DELETION_ERROR = "Unable to delete user account."
 USER_DATA_EXPORT_ERROR = "Unable to export user data."
@@ -241,7 +267,20 @@ async def get_user_settings(
     return UserSettingsService.build_user_settings_response(row, tier)
 
 
-@router.put("/user/settings", response_model=UserSettingsResponse)
+@_settings_write.put(
+    "/user/settings",
+    response_model=UserSettingsResponse,
+    responses={
+        409: {
+            "model": SettingsConflictResponse,
+            "description": "Voice settings changed. Reload before saving.",
+        },
+        422: {
+            "model": SettingsValidationResponse,
+            "description": "Settings rejected. Raw input is omitted.",
+        },
+    },
+)
 async def update_user_settings(
     body: UserSettingsUpdate,
     current_user: CurrentUser = Depends(get_current_user),
@@ -250,20 +289,36 @@ async def update_user_settings(
     """更新当前用户的双轨制配置。支持部分更新，密钥加密后入库。"""
     user_id = current_user.id
 
-    user_stmt = select(User).where(User.id == user_id)
+    # Lock the owner even on the first save (there may be no settings row yet).
+    # Authentication may already have loaded both objects into the identity map.
+    user_stmt = (
+        select(User)
+        .where(User.id == user_id)
+        .options(lazyload("*"))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     user_result = await db.execute(user_stmt)
     user_obj = user_result.scalar_one_or_none()
-    UserSettingsService.validate_custom_mode_permission(user_obj, body.is_custom_mode)
-    tier = user_obj.subscription_tier.value if user_obj else "free"
+    if user_obj is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    tier = user_obj.subscription_tier.value
 
-    stmt = select(UserSettings).where(UserSettings.user_id == user_id)
+    stmt = (
+        select(UserSettings)
+        .where(UserSettings.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     result = await db.execute(stmt)
     row = result.scalar_one_or_none()
 
+    creating = row is None
     if row is None:
         row = UserSettings(user_id=user_id)
-        db.add(row)
 
+    UserSettingsService.check_voice_revision(row, body)
+    UserSettingsService.validate_custom_mode_permission(user_obj, body.is_custom_mode)
     stt_valid, llm_valid, tts_valid = await UserSettingsService.validate_provider_keys(
         row,
         body,
@@ -281,7 +336,12 @@ async def update_user_settings(
         encrypt_fn=encrypt_api_key,
     )
 
+    if creating:
+        db.add(row)
     await db.flush()
     await db.refresh(row)
 
     return UserSettingsService.build_user_settings_response(row, tier)
+
+
+router.include_router(_settings_write)

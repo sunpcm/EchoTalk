@@ -36,12 +36,11 @@ export type GrammarErrorResponse = WithRequired<
 >;
 
 /** 知识状态响应 */
-export type KnowledgeStateResponse = Omit<
-  ApiSchemas["KnowledgeStateResponse"],
-  "skill_category"
-> & {
-  skill_category: "pronunciation" | "grammar";
-};
+export type KnowledgeStateResponse =
+  | ApiSchemas["PracticeProgressResponse"]
+  | (Omit<ApiSchemas["KnowledgeStateResponse"], "skill_category"> & {
+      skill_category: "pronunciation" | "grammar";
+    });
 
 /** 技能定义响应 */
 export type SkillResponse = Omit<
@@ -107,7 +106,7 @@ export function getGrammarErrors(
 
 /** 获取当前用户知识状态 */
 export function getKnowledgeStates(options?: ApiRequestOptions): Promise<KnowledgeStateResponse[]> {
-  return request<KnowledgeStateResponse[]>("/assessments/knowledge/states", {
+  return request<KnowledgeStateResponse[]>("/assessments/knowledge/states?include_practice=true", {
     signal: options?.signal,
   });
 }

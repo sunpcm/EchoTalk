@@ -13,6 +13,8 @@
 
 ## 有效契约与验收
 
+- [单平台通话与专项复练](./VOICE_PRESETS_AND_PRACTICE.md)说明密钥绑定、并发保存、按句语音、迁移和学习证据。
+
 - 练习交互见[文档导入契约](./CROSS_PLATFORM_DOC_IMPORT.md)和[动态回答提示契约](./CROSS_PLATFORM_ANSWER_RECOMMENDATIONS.md)。前者覆盖文件选取到本地草稿，提交正文和对话指令的边界见[产品入口](../README.md)。
 - 真实服务与费用分别查[真实链路验收手册](./REAL_FLOW_ACCEPTANCE.md)、[SGEC 语法评估验收手册](./SGEC_API_ACCEPTANCE.md)和[预发布资源与费用方案](./STAGING_RESOURCE_COST_PLAN.md)。运行范围与结果回查总账。
 - macOS 探针分两份记录：[原生认证回跳及取消](./verification/cross-platform/MACOS-M1-NATIVE-AUTH.md)、[离线媒体接线与回归](./verification/cross-platform/MACOS-M1-OFFLINE-MEDIA.md)。

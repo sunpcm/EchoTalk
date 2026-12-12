@@ -62,6 +62,7 @@ interface AssessmentStore {
 }
 
 let assessmentGeneration = 0;
+let knowledgeRequest = 0;
 
 function isNotFoundError(err: unknown): boolean {
   return (
@@ -205,13 +206,14 @@ export const useAssessmentStore = create<AssessmentStore>((set) => ({
     }
 
     try {
+      const request = ++knowledgeRequest;
       const states = await getKnowledgeStates();
 
       // knowledge 写入前核验
       if (isCurrent && !isCurrent()) {
         return;
       }
-      if (assessmentGeneration !== gen) {
+      if (assessmentGeneration !== gen || request !== knowledgeRequest) {
         return;
       }
       set({ knowledgeStates: states });

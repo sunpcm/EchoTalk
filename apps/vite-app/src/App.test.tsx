@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
 import * as api from "@/lib/api";
+import { useAppStore } from "@/store/appStore";
 import { useSettingsStore } from "@/store/settings";
 import { useConversationStore } from "@/store/conversation";
 import { zhCN } from "@/i18n/zh-CN";
@@ -33,9 +34,10 @@ vi.mock("@/lib/auth", async (importOriginal) => {
 });
 
 vi.mock("@/lib/api", async (importOriginal) => {
-  const { ApiError } = await importOriginal<typeof import("@/lib/api")>();
+  const { ApiError, isValidUuid } = await importOriginal<typeof import("@/lib/api")>();
   return {
     ApiError,
+    isValidUuid,
     getCallCapabilities: vi.fn().mockResolvedValue({
       protocol_version: 1,
       call_lease_mode: "disabled",
@@ -43,6 +45,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     checkHealthReady: vi.fn(),
     createSession: vi.fn(),
     getSessionToken: vi.fn(),
+    getSessionDetail: vi.fn(),
     dispatchAgent: vi.fn(),
     getUserSettings: vi.fn().mockResolvedValue({
       is_custom_mode: false,
@@ -75,7 +78,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
 describe("App initialization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useConversationStore.getState().reset();
+    vi.mocked(api.checkHealthReady).mockReset();
+    useAppStore.getState().goHome();
     useSettingsStore.getState().reset();
     useSettingsStore.setState({ theme: "dark" });
     document.documentElement.removeAttribute("data-theme");
@@ -128,6 +132,7 @@ describe("App initialization", () => {
     fireEvent.click(screen.getByRole("button", { name: zhCN.practiceReadiness.retry }));
     await waitFor(() => expect(api.checkHealthReady).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("button", { name: zhCN.practiceReadiness.checking })).toBeDisabled();
+    expect(screen.getByRole("button", { name: zhCN.settings.title })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: zhCN.practiceReadiness.checking }));
     expect(api.checkHealthReady).toHaveBeenCalledTimes(2);
     await act(async () => {
@@ -137,6 +142,77 @@ describe("App initialization", () => {
     expect(api.createSession).not.toHaveBeenCalled();
     expect(api.getSessionToken).not.toHaveBeenCalled();
     expect(api.dispatchAgent).not.toHaveBeenCalled();
+  });
+
+  it.each(["start", "resume"])(
+    "blocks settings during %s and discards late readiness after cancellation",
+    async (mode) => {
+      const session = {
+        id: "11111111-1111-4111-8111-111111111111",
+        mode: "scenario",
+        started_at: "2026-12-10T00:00:00Z",
+        status: "active",
+        ended_at: null,
+      };
+      vi.mocked(api.listActiveSessions).mockResolvedValueOnce({
+        items: [session],
+        next_cursor: null,
+      });
+      vi.mocked(api.getSessionDetail).mockResolvedValue({
+        ...session,
+        user_id: "synthetic",
+        transcripts: [],
+      });
+      let release!: (value: api.HealthReadyResponse) => void;
+      vi.mocked(api.checkHealthReady).mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      render(<App />);
+      const settings = screen.getByRole("button", { name: zhCN.settings.title });
+      if (mode === "resume") {
+        fireEvent.click(await screen.findByTestId(`resume-session-button-${session.id}`));
+        fireEvent.click(screen.getByTestId(`confirm-resume-button-${session.id}`));
+      } else {
+        act(() => {
+          void useAppStore.getState().startSession("scenario");
+        });
+      }
+      await waitFor(() => expect(api.checkHealthReady).toHaveBeenCalledTimes(1));
+      expect(settings).toBeDisabled();
+      fireEvent.click(settings);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("cancel-dashboard-startup"));
+      expect(settings).toBeEnabled();
+      fireEvent.click(settings);
+      await act(async () => release({ status: "ready" }));
+      expect(screen.getByRole("dialog")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: zhCN.settings.closeAriaLabel }));
+      expect(useAppStore.getState()).toMatchObject({
+        appView: "dashboard",
+        connectionState: "idle",
+      });
+      expect(api.createSession).not.toHaveBeenCalled();
+      expect(api.getSessionToken).not.toHaveBeenCalled();
+      expect(api.dispatchAgent).not.toHaveBeenCalled();
+      expect(api.checkHealthReady).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("rejects a startup from another entry while settings is already open", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: zhCN.settings.title }));
+    await act(async () => {
+      await useAppStore.getState().startSession("scenario");
+    });
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: zhCN.settings.closeAriaLabel }));
+    expect(useAppStore.getState()).toMatchObject({ appView: "dashboard", connectionState: "idle" });
+    expect(api.getCallCapabilities).not.toHaveBeenCalled();
+    expect(api.checkHealthReady).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.getSessionToken).not.toHaveBeenCalled();
   });
 
   it("opening a new document setup cancels an old in-flight recheck", async () => {

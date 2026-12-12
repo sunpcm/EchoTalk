@@ -11,7 +11,8 @@ from auth import CurrentUser
 from database import get_db
 from dependencies import get_current_user
 from models.knowledge import KnowledgeState, Skill
-from schemas.scenario_goals import GoalDefinition
+from schemas.curriculum import CurriculumRecommendation
+from services.curriculum_recommendations import recommendation
 from services.knowledge.bkt_model import MASTERY_THRESHOLD
 from services.material_catalog import get_material_catalog
 from services.rag_service import retrieve_materials
@@ -20,25 +21,6 @@ router = APIRouter()
 
 
 # ─── 响应模型 ──────────────────────────────────────────────────
-
-
-class CurriculumGoalBinding(BaseModel):
-    """Explicit pilot goal preview for one immutable material version."""
-
-    material_id: str
-    material_version: int
-    goals: list[GoalDefinition]
-
-
-class CurriculumRecommendation(BaseModel):
-    """单条课程推荐。"""
-
-    scenario_name: str
-    difficulty_cefr: str
-    category: str
-    focus_skills: list[str]
-    system_prompt_template: str
-    goal_binding: CurriculumGoalBinding | None = None
 
 
 class CurriculumNextResponse(BaseModel):
@@ -78,7 +60,7 @@ async def get_next_curriculum(
         select(KnowledgeState, Skill)
         .join(Skill, KnowledgeState.skill_id == Skill.id)
         .where(KnowledgeState.user_id == user_id)
-        .order_by(KnowledgeState.p_mastery.asc())
+        .order_by(KnowledgeState.p_mastery.asc(), Skill.id)
     )
     result = await db.execute(stmt)
     rows = result.all()
@@ -92,9 +74,10 @@ async def get_next_curriculum(
     if not weak_entries:
         weakest_skill_id = "verb_tense_past"
         weakest_mastery = 0.1
-        weak_skill_ids = [weakest_skill_id]
+        # Preserve the cold-start order. The legacy fallback label is not evidence.
+        weak_skill_ids = []
     else:
-        weakest_state, weakest_skill_obj = weak_entries[0]
+        weakest_state, _ = weak_entries[0]
         weakest_skill_id = weakest_state.skill_id
         weakest_mastery = weakest_state.p_mastery
         # 取最弱的 3 个技能作为检索 query
@@ -114,6 +97,8 @@ async def get_next_curriculum(
         weak_skills=weak_skill_ids,
         target_level=target_level,
         top_k=3,
+        preferred_skill=weakest_skill_id if weak_entries and include_goals else None,
+        include_practice=include_goals,
     )
     catalog_by_id = (
         {material.id: material for material in get_material_catalog()}
@@ -122,67 +107,13 @@ async def get_next_curriculum(
     )
 
     # ── 4. 构建推荐列表 ─────────────────────────────────────
-    recommendations = []
-    for mat in materials:
-        prompt_template = _build_system_prompt_template(
-            scenario_name=mat.scenario_name,
-            focus_skills=mat.skill_tags,
-            difficulty=mat.difficulty_cefr,
-            material_description=mat.document,
-        )
-        goal_binding = None
-        catalog_material = catalog_by_id.get(mat.id)
-        if (
-            catalog_material is not None
-            and catalog_material.goals
-            and catalog_material.material_version is not None
-        ):
-            goal_binding = CurriculumGoalBinding(
-                material_id=catalog_material.id,
-                material_version=catalog_material.material_version,
-                goals=list(catalog_material.goals),
-            )
-        recommendations.append(
-            CurriculumRecommendation(
-                scenario_name=mat.scenario_name,
-                difficulty_cefr=mat.difficulty_cefr,
-                category=mat.category,
-                focus_skills=mat.skill_tags,
-                system_prompt_template=prompt_template,
-                goal_binding=goal_binding,
-            )
-        )
+    recommendations = [
+        recommendation(mat, goals=catalog_by_id.get(mat.id)) for mat in materials
+    ]
 
     return CurriculumNextResponse(
         weakest_skill=weakest_skill_id,
         weakest_skill_mastery=round(weakest_mastery, 4),
         target_level=target_level,
         recommendations=recommendations,
-    )
-
-
-# ─── 工具函数 ──────────────────────────────────────────────────
-
-
-def _build_system_prompt_template(
-    scenario_name: str,
-    focus_skills: list[str],
-    difficulty: str,
-    material_description: str,
-) -> str:
-    """为推荐场景构建 LLM System Prompt 模板。"""
-    skills_str = ", ".join(focus_skills)
-    return (
-        f"You are a friendly AI English coach running a "
-        f"'{scenario_name}' practice scenario.\n\n"
-        f"[Scenario] {material_description}\n\n"
-        f"[Target Level] CEFR {difficulty}\n"
-        f"[Focus Skills] {skills_str}\n\n"
-        f"[Instructions]\n"
-        f"- Guide the conversation around the scenario topic\n"
-        f"- Naturally create opportunities for the student to practice "
-        f"the focus skills\n"
-        f"- Use implicit recasting for error correction\n"
-        f"- Keep responses concise (2-4 sentences)\n"
-        f"- Adjust complexity to {difficulty} level"
     )

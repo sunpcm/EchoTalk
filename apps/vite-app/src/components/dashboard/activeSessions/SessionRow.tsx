@@ -1,11 +1,14 @@
 /**
- * 单条活动记录：模式标签、开始时间与“恢复 / 结束”入口。纯展示。
+ * 单条活动记录：模式标签、开始时间与“恢复 / 结束”入口。
  */
 
-import React, { type ReactNode } from "react";
+import React, { useContext, useSyncExternalStore, type ReactNode } from "react";
+import { DashboardProgress } from "@/data/dashboard-progress";
 import type { SessionListItem } from "@/lib/api";
 import { zhCN } from "@/i18n/zh-CN";
-import { formatStartedAt, resolveModeLabel } from "./shared";
+import { captureAuthIdentity, formatStartedAt, resolveModeLabel } from "./shared";
+
+const noSubscription = () => () => undefined;
 
 const t = zhCN.activeSessions;
 
@@ -31,6 +34,12 @@ export function SessionRow({
   onEnd,
   children,
 }: SessionRowProps) {
+  const progress = useContext(DashboardProgress);
+  const endPending = useSyncExternalStore(progress?.subscribePending ?? noSubscription, () => {
+    if (!progress) return false;
+    const identity = captureAuthIdentity();
+    return !!identity && progress.isEnding({ ...identity, sessionId: session.id });
+  });
   const visibleSessionId = session.id.length > 8 ? session.id.slice(0, 8) : null;
 
   return (
@@ -69,7 +78,7 @@ export function SessionRow({
               tabIndex={0}
               data-testid={`resume-session-button-${session.id}`}
               onClick={onResume}
-              disabled={actionsDisabled}
+              disabled={actionsDisabled || endPending}
               className={`text-accent hover:text-accent-hover bg-accent-soft-bg hover:bg-accent-soft-bg/80 focus-visible:ring-accent ${ACTION_BASE}`}
             >
               {t.resumeRecord}

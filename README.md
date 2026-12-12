@@ -8,7 +8,7 @@ EchoTalk 通过 LiveKit 让学习者与 AI 练习英语口语。基础轨使用�
 - **练习推荐场景**时，在首页场景卡上选择「口语难度」（基础、进阶、挑战），再点「进入练习」。档位调整教师的措辞和追问，课程材料保留原有 CEFR 等级。
 - **使用 DocTalk** 时，在首页打开「文档对话」，粘贴文本或选取 TXT、Markdown 文件。导入时草稿留在浏览器。点击「开始对话」创建会话时，后端接收并保存正文和对话指令，Agent 随后将两者交给本次对话的语言模型。
 - **通话中**可查看实时字幕。「回答推荐」在宽屏常显，窄屏需展开。当面板可见、教师说完且轮到学习者回答时，Agent 可按最近对话和口语档位生成英文提示。
-- **练习结束后**可在会话报告查看分析结果，在首页查看技能掌握度及学习进度。默认发音反馈来自文本模拟，默认语法反馈来自演示规则。可选的 SGEC 语法分析需单独配置。[语法评估验收手册](docs/SGEC_API_ACCEPTANCE.md)
+- **练习结束后**可在练习手记查看分析结果。受支持的真实语法纠错可以直接开始专项复练。首页分别展示纠错和目标用对次数。默认发音反馈来自文本模拟，默认语法反馈来自演示规则。可选的 SGEC 语法分析需单独配置。[语法评估验收手册](docs/SGEC_API_ACCEPTANCE.md)
 
 ## 当前状态
 
@@ -48,7 +48,9 @@ docs/                         架构、契约与验收资料
 ```
 
 API、Agent 和分析 Worker 是独立进程，共用 PostgreSQL；当前不依赖 Redis/Celery。
-Provider 支持 Deepgram STT、Cartesia TTS，以及 SiliconFlow / OpenRouter LLM。
+通话可以选硅基流动中国站或 OpenRouter，一把密钥用于按句识别、对话、回答提示与语音合成。
+高级组合保留 Deepgram STT、Cartesia TTS 和 SiliconFlow / OpenRouter LLM。
+使用和升级请先读[单平台通话与专项复练](docs/VOICE_PRESETS_AND_PRACTICE.md)。
 Provider 目录存在、密钥拨测成功或 readiness 返回 200 都不证明真实语音可用。
 
 ## 最小本地开发
@@ -154,8 +156,8 @@ pnpm dev:vite
 ```
 
 访问 `https://localhost:5173`，按本地开发证书配置完成信任并授权麦克风。
-新账号默认免费且使用自定义轨：首次练习前须在设置界面选择 Provider、填写 STT/LLM/TTS 密钥并验证保存；
-免费账号不能关闭自定义模式，仅填写服务端 `.env` 不等于该账号可使用基础轨。
+新账号默认免费且使用自备密钥。首次练习前在设置中选一个通话平台并保存密钥，也可在高级组合分别配置三个角色。
+托管服务需要相应账号权限。仅填写服务端 `.env` 无法为免费账号开通托管。
 Web 默认访问同源 `/api`。跨源时给 `VITE_API_BASE_URL` 设置绝对地址，旧环境示例中的 `VITE_API_URL` 对产品客户端无效。
 Vite 开发服务器将 `/api` 代理至 `http://localhost:8000`，按 `LIVEKIT_URL` 配置 WebSocket 代理；
 真实语音仍依赖 WSS、ICE/TURN 可达性、有效 Provider 与 Agent 注册，不能靠 Mock 开关推定通过。
@@ -163,8 +165,8 @@ Vite 开发服务器将 `/api` 代理至 `http://localhost:8000`，按 `LIVEKIT_
 
 API 存活探测为 `http://localhost:8000/api/health`；它不检查真实语音。
 接口定义见 [canonical OpenAPI](backend/openapi.json)，运行中的交互文档为 `http://localhost:8000/docs`。
-[Compose](docker-compose.yml) 是另一条启动路径。PostgreSQL 健康后，`echotalk-migrate` 自动执行 `alembic upgrade head`，成功才启动 API、Agent 和 Worker。参考技能仍需单独播种。
-Web 容器构建 production 包。要使用登录功能，构建时须配置 OIDC 并留空 dev token。其语音代理单独使用 Compose 中的 `LIVEKIT_UPSTREAM`，接入自己的 LiveKit 时需与后端地址核对。[Compose 启动契约](docs/COMPOSE_STARTUP_CONTRACT.md)
+[Compose](docker-compose.yml) 是另一条启动路径。先读 [Compose 启动契约](docs/COMPOSE_STARTUP_CONTRACT.md)。新库显式运行 `echotalk-seed`，等待迁移成功并核对 10 个技能。直接 `up` 不会播种，技能缺失时分析任务暂停。存量库升级须先核查历史并排空旧版本目标队列。
+Web 构建生产包时配置 OIDC 并留空 dev token。Web 语音代理默认与 API、Agent 共用 `LIVEKIT_URL`。显式指定独立 `LIVEKIT_UPSTREAM` 时须核对目标项目。
 
 ## 验证入口与安全边界
 

@@ -48,6 +48,33 @@ describe("assessment store", () => {
     expect(api.getAssessment).not.toHaveBeenCalled();
   });
 
+  it("keeps the goal refresh when an older analysis read finishes last", async () => {
+    let release!: (state: api.KnowledgeStateResponse[]) => void;
+    const skill: api.KnowledgeStateResponse = {
+      id: "s",
+      user_id: "u",
+      skill_id: "verb_tense_past",
+      skill_name: "Past",
+      skill_category: "grammar",
+      p_mastery: 0.001,
+      updated_at: "2026-12-12T00:00:00Z",
+      practice_successes: 1,
+    };
+    vi.mocked(api.getKnowledgeStates)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([skill]);
+    const earlier = useAssessmentStore.getState().fetchKnowledgeStates();
+    await useAssessmentStore.getState().fetchKnowledgeStates();
+    release([{ ...skill, practice_successes: 0 }]);
+    await earlier;
+    expect(useAssessmentStore.getState().knowledgeStates).toEqual([skill]);
+  });
+
   it("loads result resources in parallel after the job succeeds", async () => {
     const assessment = {
       id: "assessment-1",

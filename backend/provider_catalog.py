@@ -132,7 +132,7 @@ _LLM_PROVIDERS: dict[str, LLMProviderMetadata] = {
         id="openrouter",
         base_url="https://openrouter.ai/api/v1",
         api_key_field="OPENROUTER_API_KEY",
-        validation_url="https://openrouter.ai/api/v1/auth/key",
+        validation_url="https://openrouter.ai/api/v1/key",
         label="OpenRouter",
     ),
 }

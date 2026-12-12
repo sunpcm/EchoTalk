@@ -1,4 +1,4 @@
-"""Deterministic scenario-goal rule engine for the six official pilot goals.
+"""Deterministic scenario-goal rule engine for pilot and practice goals.
 
 Pure standard-library function with no database, worker, generator or LLM
 dependency. The caller guarantees ``user_utterances`` contains only student
@@ -7,7 +7,7 @@ speech.
 Each goal resolves to one of four terminal states:
 
 * ``achieved``: evidence clearly and affirmatively satisfies the goal.
-* ``not_achieved``: the student clearly refuses to perform the goal action.
+* ``not_achieved``: explicit refusal or an observed target-form error in practice.
 * ``unknown``: evidence is missing, ambiguous, quoted, negated, hypothetical
   or contradictory.
 * ``not_assessed``: unsupported goal id or version.
@@ -25,8 +25,10 @@ import re
 from collections.abc import Callable, Sequence
 
 from models.goal_evaluation import GoalResult
+from services.goal_evidence import is_non_direct as _is_non_direct
+from services.practice_goals import PRACTICE_HANDLERS
 
-EVALUATOR_VERSION = "deterministic-goal-v2"
+EVALUATOR_VERSION = "deterministic-goal-v3"
 
 SUPPORTED_GOAL_IDS = frozenset(
     {
@@ -36,6 +38,7 @@ SUPPORTED_GOAL_IDS = frozenset(
         "mat_hotel_checkin_b1:ask_checkout_time",
         "mat_restaurant_b1:order_one_dish_or_drink",
         "mat_restaurant_b1:state_preference_or_no_requirements",
+        *PRACTICE_HANDLERS,
     }
 )
 
@@ -62,96 +65,6 @@ def _refusal(text: str, action_words: tuple[str, ...]) -> bool:
     if not _has_refusal_marker(text):
         return False
     return any(word in text for word in action_words)
-
-
-_REPORTED_SPEECH_RE = re.compile(
-    r"\b(?:my|your|his|her|their|our|the)?\s*"
-    r"(?:friend|teacher|professor|boss|manager|colleague|classmate|"
-    r"co-worker|coworker|sister|brother|mother|mom|father|dad|"
-    r"he|she|they|customer|client|person|guy|man|woman|someone|somebody|"
-    r"receptionist|waiter|waitress|partner|wife|husband|child|kid|"
-    r"doctor|nurse)\b"
-    r"\s+(?:said|says|told|tells|asked|asks|mentioned|quoted|"
-    r"explained|replied)\b"
-)
-
-
-def _is_reported_speech(text: str) -> bool:
-    return bool(_REPORTED_SPEECH_RE.search(text))
-
-
-_HYPOTHETICAL_RE = re.compile(
-    r"(?:if|what if|suppose|imagine|what would|would you|should i)\b",
-    re.IGNORECASE,
-)
-
-
-def _is_hypothetical(text: str) -> bool:
-    return bool(_HYPOTHETICAL_RE.match(text.strip()))
-
-
-_QUOTATION_RE = re.compile(r'["\u201c\u201d\u00ab\u00bb]')
-
-_REPORTING_VERB_RE = re.compile(
-    r"\b(?:says|said|states|stated|writes|wrote|reads|read|"
-    r"quotes|quoted|according to|mentions|mentioned|reports|reported)\b",
-    re.IGNORECASE,
-)
-
-_INSTRUCTION_VERB_RE = re.compile(
-    r"\b(?:repeat|recite|copy|echo|read out|read aloud)\b",
-    re.IGNORECASE,
-)
-
-_META_REFERENCE_RE = re.compile(
-    r"\b(?:the\s+)?(?:example|phrase|sentence|word|question|"
-    r"dialogue|quotation|quote|line)\b",
-    re.IGNORECASE,
-)
-
-_MEANING_VERB_RE = re.compile(
-    r"\b(?:mean|means|meaning|synonym|translate|translation)\b",
-    re.IGNORECASE,
-)
-
-
-def _has_paired_single_quote(text: str) -> bool:
-    """True when one whole utterance is wrapped in a pair of single quotes.
-
-    Straight and curly single quotes are both normalized to ``'`` upstream, so
-    this checks the segment boundary (leading ``'`` and trailing ``'``) only.
-    Internal apostrophes such as ``I'll``, ``I'm`` or ``don't`` never sit at the
-    start of the stripped utterance, so they are not mistaken for quotation.
-    """
-    stripped = text.strip()
-    if not stripped.startswith("'"):
-        return False
-    end = stripped.rstrip(".?!")
-    return len(end) >= 2 and end.endswith("'")
-
-
-def _is_quoted_or_meta(text: str) -> bool:
-    """Reject quoted, reported, demonstration or metalinguistic framing.
-
-    A goal counts only when the student directly performs the action, so an
-    utterance that quotes someone else, reports speech, instructs someone to
-    repeat an example, or asks what a phrase/word means is not direct evidence.
-    """
-    if _QUOTATION_RE.search(text):
-        return True
-    if _has_paired_single_quote(text):
-        return True
-    if _REPORTING_VERB_RE.search(text):
-        return True
-    if _INSTRUCTION_VERB_RE.search(text):
-        return True
-    return bool(_META_REFERENCE_RE.search(text) and _MEANING_VERB_RE.search(text))
-
-
-def _is_non_direct(text: str) -> bool:
-    return (
-        _is_reported_speech(text) or _is_hypothetical(text) or _is_quoted_or_meta(text)
-    )
 
 
 _NEGATED_MENTION_RES = (
@@ -376,23 +289,17 @@ def _ask_other_work_question(utterances: Sequence[str]) -> GoalResult:
     )
 
 
+_CHECK_IN = r"check[\s-]?in\b"
+_CHECK_ME_IN = r"check me in\b"
 _CHECKIN_RES = (
-    re.compile(
-        r"\b(?:i'd like|i would like|i want|i need|i'd love)\s+to\s+"
-        r"check[\s-]?in\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:i'm|i am)\s+(?:here\s+to\s+)?check(?:ing)?[\s-]?in\b",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\bcheck\s+me\s+in\b", re.IGNORECASE),
+    re.compile(rf"\b(?:i'd like|i would like|i want|i need|i'd love) to {_CHECK_IN}"),
+    re.compile(r"\b(?:i'm|i am) (?:here to )?check(?:ing)?[\s-]?in\b"),
+    re.compile(rf"^(?:(?:can|could|will|would) you )?(?:please )?{_CHECK_ME_IN}"),
+    re.compile(rf"^(?:i'd like|i would like|i want) you to {_CHECK_ME_IN}"),
 )
 
 
 def _checkin_request(text: str) -> bool:
-    if _is_negated_mention(text):
-        return False
     return any(pattern.search(text) for pattern in _CHECKIN_RES)
 
 
@@ -417,24 +324,79 @@ _RESERVATION_RES = (
 
 
 def _reservation_status(text: str) -> bool:
-    if _is_negated_mention(text):
-        return False
     return any(pattern.search(text) for pattern in _RESERVATION_RES)
 
 
-_CHECKIN_ACTION = ("check in", "checkin", "check")
+_HOTEL_CLAUSE = re.compile(r"[.!?;,]|\b(?:but|and|yet)\b")
+# A pause immediately after a negated speech verb can introduce its object.
+# Once an object is already present, a comma still starts a new clause.
+_HOTEL_DENIED_SPEECH = re.compile(
+    rf"(?P<verb>{'|'.join(rule.pattern for rule in _NEGATED_MENTION_RES)})"
+    r"(?: (?:you|them|the receptionist))?"
+    r'(?:\s*,?\s*by the way)?\s*(?:,\s*|(?=["“«]))'
+    r'(?P<quote>"[^"]*"|“[^”]*”|«[^»]*»)?'
+)
+# Normalization folds curly quotes. An apostrophe in I'd or didn't is
+# neither an opening delimiter nor the end of a quoted example.
+_HOTEL_INLINE_QUOTE = re.compile(r"(?<!\w)'.*?'(?!\w)")
+_CHECKIN_REFUSAL_ACTION = re.compile(
+    rf" (?:(?:to )?{_CHECK_IN}|(?:(?:you |the receptionist |them )?to )?{_CHECK_ME_IN})"
+)
+_CHECKOUT = r"check[\s-]?out\b"
+_CHECKOUT_QUESTION = (
+    rf"(?:(?:what time|when) (?:is|(?:do|should) i) {_CHECKOUT}|"
+    rf"what is the {_CHECKOUT} time\b)"
+)
+_CHECKOUT_QUESTION_RE = re.compile(rf"\b{_CHECKOUT_QUESTION}")
+# Indirect word order is evidence only as the object of a refused "ask".
+# Require the whole clause ending so "when checkout is available" stays out.
+_INDIRECT_CHECKOUT_QUESTION = (
+    rf"(?:(?:when|what time) (?:{_CHECKOUT} is|i should {_CHECKOUT})|"
+    rf"what (?:the )?{_CHECKOUT} time is)$"
+)
+_CHECKOUT_REFUSAL_ACTION = re.compile(
+    r" (?:to )?ask (?:you |the receptionist )?"
+    rf"(?:(?:about |for )?(?:the )?{_CHECKOUT} time\b|"
+    rf"{_CHECKOUT_QUESTION}|{_INDIRECT_CHECKOUT_QUESTION})"
+)
+
+
+def _hotel_clauses(utterances: Sequence[str]) -> list[str]:
+    # Splitting first could turn a quoted or reported example into evidence.
+    clauses = []
+    for raw in utterances:
+        # Mask only a bounded quote belonging to the denial. Otherwise join
+        # the verb to its object, leaving the next clause boundary intact.
+        text = _HOTEL_DENIED_SPEECH.sub(
+            lambda m: ";" if m["quote"] else m["verb"] + " ", _norm(raw)
+        )
+        if _is_non_direct(text):
+            continue
+        text = _HOTEL_INLINE_QUOTE.sub(";", text)
+        for part in _HOTEL_CLAUSE.split(text):
+            clause = part.strip()
+            # A disavowed statement is neither a request nor a refusal.
+            if clause and not _is_negated_mention(clause):
+                clauses.append(clause)
+    return clauses
+
+
+def _hotel_refusal(clause: str, action: re.Pattern[str]) -> bool:
+    return any(
+        action.match(clause, marker.end())
+        for pattern in _REFUSAL_MARKER_RES
+        for marker in pattern.finditer(clause)
+    )
 
 
 def _express_checkin_reservation(utterances: Sequence[str]) -> GoalResult:
     has_checkin = False
     has_reservation = False
     refusal = False
-    for raw in utterances:
-        low = _norm(raw)
-        if _is_non_direct(low):
-            continue
-        if _refusal(low, _CHECKIN_ACTION):
+    for low in _hotel_clauses(utterances):
+        if _hotel_refusal(low, _CHECKIN_REFUSAL_ACTION):
             refusal = True
+            continue
         if not has_checkin and _checkin_request(low):
             has_checkin = True
         if not has_reservation and _reservation_status(low):
@@ -448,30 +410,25 @@ def _express_checkin_reservation(utterances: Sequence[str]) -> GoalResult:
     return GoalResult.unknown
 
 
-_CHECKOUT_QUESTION_RES = (
-    re.compile(r"\bwhat time is check[\s-]?out\b", re.IGNORECASE),
-    re.compile(r"\bwhen is check[\s-]?out\b", re.IGNORECASE),
-    re.compile(r"\bwhat is the checkout time\b", re.IGNORECASE),
-    re.compile(r"\bwhat time (?:do|should) i check[\s-]?out\b", re.IGNORECASE),
-    re.compile(r"\bwhen (?:do|should) i check[\s-]?out\b", re.IGNORECASE),
-)
-
-
 def _ask_checkout_positive(text: str) -> bool:
-    if _is_negated_mention(text):
+    if _has_refusal_marker(text):
         return False
-    return any(pattern.search(text) for pattern in _CHECKOUT_QUESTION_RES)
-
-
-_ASK_CHECKOUT_ACTION = ("ask", "checkout", "check out", "time")
+    return bool(_CHECKOUT_QUESTION_RE.search(text))
 
 
 def _ask_checkout_time(utterances: Sequence[str]) -> GoalResult:
-    return _single_condition(
-        utterances,
-        _ask_checkout_positive,
-        lambda text: _refusal(text, _ASK_CHECKOUT_ACTION),
-    )
+    has_question = False
+    refusal = False
+    for clause in _hotel_clauses(utterances):
+        if _hotel_refusal(clause, _CHECKOUT_REFUSAL_ACTION):
+            refusal = True
+        elif _ask_checkout_positive(clause):
+            has_question = True
+    if refusal and has_question:
+        return GoalResult.unknown
+    if refusal:
+        return GoalResult.not_achieved
+    return GoalResult.achieved if has_question else GoalResult.unknown
 
 
 _ORDER_DETERMINERS = (
@@ -699,6 +656,7 @@ _GOAL_HANDLERS = {
     "mat_restaurant_b1:state_preference_or_no_requirements": (
         _state_preference_or_no_requirements
     ),
+    **PRACTICE_HANDLERS,
 }
 
 

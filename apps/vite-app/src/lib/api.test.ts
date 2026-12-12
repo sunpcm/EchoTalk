@@ -2169,7 +2169,7 @@ describe("API client", () => {
       const res = await getKnowledgeStates();
       expect(res).toEqual(mockKnowledge);
       expect(globalThis.fetch).toHaveBeenCalledWith(
-        `${getBaseUrl()}/assessments/knowledge/states`,
+        `${getBaseUrl()}/assessments/knowledge/states?include_practice=true`,
         expect.anything(),
       );
     });
@@ -2257,6 +2257,8 @@ describe("API client", () => {
 
     it("updates user settings", async () => {
       const updateData = {
+        voice_preset: "custom" as const,
+        voice_revision: 5,
         is_custom_mode: true,
         llm_provider: "siliconflow" as const,
         llm_key: "sk-secret-key",

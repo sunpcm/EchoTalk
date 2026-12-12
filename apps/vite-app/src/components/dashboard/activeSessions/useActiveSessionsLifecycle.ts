@@ -3,7 +3,8 @@
  * 只在这里决定何时只读刷新列表、何时作废在途操作；不发起任何写请求。
  */
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useRef, useState, type RefObject } from "react";
+import { DashboardProgress } from "@/data/dashboard-progress";
 import {
   arePrincipalsEqual,
   getAuthRevision,
@@ -14,11 +15,10 @@ import {
 } from "@/lib/auth";
 import { createLifecycleAdapter, type WebLifecycleEvent } from "@/platform";
 import { useConversationStore } from "@/store/conversation";
-import { isStartingConversationSession } from "@/store/conversationState";
-import type { ActiveSessionList } from "./useActiveSessionList";
+import { isSessionActionInFlight, type ActiveSessionList } from "./useActiveSessionList";
 import type { SessionEndFlow } from "./useSessionEndFlow";
 import type { SessionResumeFlow } from "./useSessionResumeFlow";
-import type { ActiveSessionsRuntime } from "./shared";
+import { isLifecycleBlocked, type ActiveSessionsRuntime } from "./shared";
 
 interface LifecycleFlows {
   list: ActiveSessionList;
@@ -36,6 +36,7 @@ export function useActiveSessionsLifecycle(
   runtimeRef: RefObject<ActiveSessionsRuntime>,
   flows: LifecycleFlows,
 ): ActiveSessionsLifecycle {
+  const progress = useContext(DashboardProgress);
   const [snapshot, setSnapshot] = useState<AuthSnapshot>(() => getAuthSnapshot());
   const activePrincipalRef = useRef<AuthPrincipal | null>(snapshot.principal);
   const activeRevisionRef = useRef<number>(getAuthRevision());
@@ -76,13 +77,7 @@ export function useActiveSessionsLifecycle(
       }
 
       // 事件到达时从同一 conversation store 读取实时启动状态；不请求、不排队。
-      if (
-        runtime.endInFlight ||
-        runtime.resumeInFlight ||
-        isStartingConversationSession(useConversationStore.getState())
-      ) {
-        return;
-      }
+      if (isSessionActionInFlight(runtime)) return;
 
       if (event.type === "resume") {
         // resume 事件仅 visibility 为 visible 且 online 不是 false 时刷新
@@ -127,6 +122,15 @@ export function useActiveSessionsLifecycle(
     };
 
     const unsubscribeAuth = subscribeAuthSnapshot(handleSnapshotChange);
+    const unsubscribeProgress = progress?.subscribe(({ sessionId, refreshActiveList }) => {
+      if (!refreshActiveList || !isEffectActive || !runtime.isMounted) return;
+      // 先排除已结束行。不能立即补读时，保留在途首屏或分页中的其他记录。
+      const { list } = flowsRef.current;
+      list.removeEndedSession(sessionId);
+      if (isLifecycleBlocked(runtime) || isSessionActionInFlight(runtime)) return;
+      list.cancelInFlightRequests();
+      list.fetchActiveSessions();
+    });
 
     const unsubscribeStore = useConversationStore.subscribe((state) => {
       if (!isEffectActive || !runtime.isMounted) return;
@@ -156,13 +160,14 @@ export function useActiveSessionsLifecycle(
       list.invalidateOnUnmount();
       end.invalidateOnUnmount();
       resume.invalidateOnUnmount();
+      unsubscribeProgress?.();
       unsubscribeStore();
       unsubscribeAuth();
       unsubscribeLifecycle();
       adapter.dispose();
       runtime.lifecycleAdapter = null;
     };
-  }, [runtimeRef]);
+  }, [progress, runtimeRef]);
 
   return { snapshot, activeRevision: activeRevisionRef.current };
 }

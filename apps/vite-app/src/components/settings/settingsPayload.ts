@@ -5,7 +5,12 @@
 
 import type { UserSettingsUpdate } from "@/lib/api";
 
+export type VoicePreset = NonNullable<UserSettingsUpdate["voice_preset"]>;
+
 export interface SettingsPayloadInput {
+  voiceRevision: number;
+  voicePreset: VoicePreset;
+  platformKey: string;
   isCustomMode: boolean;
   sttProvider: string;
   llmProvider: string;
@@ -21,32 +26,42 @@ export interface SettingsPayloadInput {
  * 纯计算函数：不读取/修改外部状态，不修改入参，返回独立新对象。
  */
 export function buildSettingsUpdate(input: SettingsPayloadInput): UserSettingsUpdate {
-  const data: UserSettingsUpdate = { is_custom_mode: input.isCustomMode };
+  const data: UserSettingsUpdate = {
+    is_custom_mode: input.isCustomMode,
+    voice_revision: input.voiceRevision,
+  };
 
-  if (input.isCustomMode) {
-    data.stt_provider = input.sttProvider as "deepgram";
-    data.llm_provider = input.llmProvider as "siliconflow" | "openrouter";
-    data.tts_provider = input.ttsProvider as "cartesia";
+  if (!input.isCustomMode) return data;
 
-    const trimmedModel = input.llmModel.trim();
-    if (trimmedModel) {
-      data.llm_model = trimmedModel;
-    }
+  data.voice_preset = input.voicePreset;
+  if (input.voicePreset !== "custom") {
+    const key = input.platformKey.trim();
+    if (key) data.platform_key = key;
+    return data;
+  }
 
-    const trimmedSttKey = input.sttKey.trim();
-    if (trimmedSttKey) {
-      data.stt_key = trimmedSttKey;
-    }
+  data.stt_provider = input.sttProvider as UserSettingsUpdate["stt_provider"];
+  data.llm_provider = input.llmProvider as UserSettingsUpdate["llm_provider"];
+  data.tts_provider = input.ttsProvider as UserSettingsUpdate["tts_provider"];
 
-    const trimmedLlmKey = input.llmKey.trim();
-    if (trimmedLlmKey) {
-      data.llm_key = trimmedLlmKey;
-    }
+  const trimmedModel = input.llmModel.trim();
+  if (trimmedModel) {
+    data.llm_model = trimmedModel;
+  }
 
-    const trimmedTtsKey = input.ttsKey.trim();
-    if (trimmedTtsKey) {
-      data.tts_key = trimmedTtsKey;
-    }
+  const trimmedSttKey = input.sttKey.trim();
+  if (trimmedSttKey) {
+    data.stt_key = trimmedSttKey;
+  }
+
+  const trimmedLlmKey = input.llmKey.trim();
+  if (trimmedLlmKey) {
+    data.llm_key = trimmedLlmKey;
+  }
+
+  const trimmedTtsKey = input.ttsKey.trim();
+  if (trimmedTtsKey) {
+    data.tts_key = trimmedTtsKey;
   }
 
   return data;

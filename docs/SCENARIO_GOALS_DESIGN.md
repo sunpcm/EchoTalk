@@ -1,5 +1,8 @@
 # 场景 goals 与 Task Completion 设计（GOAL-DESIGN）
 
+> 当前判定合同以 §10.6 的 v3 增量为准。新增的五类、十个[专项复练场景](./VOICE_PRESETS_AND_PRACTICE.md)
+> 与原六项目标共用冻结证据和四种结果。文中早期试点的数量、版本和验收数字保留原时点含义。
+
 > 状态分层：第 1–6、8–9 节保留 **GOAL-DESIGN / GOAL-DATA** 各自历史卡的时点、数字和边界；
 > §7 在保留原决策项的同时写明后续确认/实施状态；§10 保留 G-CONTRACT 已发布的业务合同，并
 > 由 G-WIRE、G-EVAL 与 G-VIEW 的落地状态更新当前说明。
@@ -316,6 +319,13 @@ PROJECT_STATUS。
 - 合同验收只证明结构与确定性规则行为，不声明真实教学效果、真实 Provider 能力或生产质量。
 
 ### 10.6 G-EVAL 实施合同、只读读取与导出边界
+
+- v3 增量使用 `deterministic-goal-v3`。酒店入住和退房按动作与分句区分拒绝、反悔和引语。
+  五类技能各两个 `mat_practice_*` 目标 使用材料版本 1、目标版本 1，明确命中目标表达为 achieved，
+  明确出现目标错误为 not_achieved。缺乏证据、规则覆盖外或正反冲突为 unknown。
+  专项成功次数独立于 BKT。旧 v1/v2 待处理任务保留原版本与证据，被 v3 消费时按版本保护写
+  not_assessed。已完成的历史任务不重判。[切换与回滚](./COMPOSE_STARTUP_CONTRACT.md)先排空旧队列。
+  原六项 v2 候选样本保持冻结，新增目标与 v3 规则的人工验收另行记录。
 
 - completed 结束事务为已绑定 snapshot 的会话创建唯一 revision 1 run；active/cancelled 不自动
   判定。append-only run header 与 per-goal results 保留不可变终态，首期无重判入口。

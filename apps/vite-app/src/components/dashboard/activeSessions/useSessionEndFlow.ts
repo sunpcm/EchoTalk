@@ -2,7 +2,8 @@
  * 显式结束活动记录：确认意图绑定认证代际，单次提交，失败保留目标供显式重试。
  */
 
-import { useRef, useState, type RefObject } from "react";
+import { useContext, useRef, useState, type RefObject } from "react";
+import { DashboardProgress } from "@/data/dashboard-progress";
 import { endSession } from "@/lib/api";
 import type { ActiveSessionList } from "./useActiveSessionList";
 import {
@@ -33,6 +34,7 @@ export function useSessionEndFlow(
   list: ActiveSessionList,
   isStarting: boolean,
 ): SessionEndFlow {
+  const progress = useContext(DashboardProgress);
   const [confirmingSessionId, setConfirmingSessionId] = useState<string | null>(null);
   const [isEnding, setIsEnding] = useState<boolean>(false);
   const [endError, setEndError] = useState<boolean>(false);
@@ -105,18 +107,26 @@ export function useSessionEndFlow(
     setIsEnding(true);
     setEndError(false);
 
-    endSession(targetSessionId)
+    const send = () => endSession(targetSessionId);
+    const { request, owner } = progress?.endOnce(intent, send) ?? { request: send(), owner: true };
+    request
       .then((session) => {
-        if (!isCurrent()) return;
+        if (session?.id !== targetSessionId || session.status !== "completed") {
+          if (isCurrent()) setEndError(true);
+          return;
+        }
 
-        // 仅收到 id 与目标匹配且 status=completed 的 Session 响应才确认成功
-        if (session && session.id === targetSessionId && session.status === "completed") {
+        // POST 的结果属于发起账号的认证代际，确认面板与列表只属于原组件。
+        if (!isAuthIdentityCurrent(intent)) return;
+        const ownsPanel = isCurrent();
+        if (ownsPanel) {
           list.removeEndedSession(targetSessionId);
           intentRef.current = null;
           setConfirmingSessionId(null);
           setEndError(false);
-        } else {
-          setEndError(true);
+        }
+        if (owner) {
+          progress?.refresh({ sessionId: targetSessionId, refreshActiveList: !ownsPanel });
         }
       })
       .catch(() => {

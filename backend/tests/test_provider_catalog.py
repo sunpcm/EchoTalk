@@ -59,7 +59,7 @@ def test_catalog_structure_and_exact_values():
     assert or_meta.id == "openrouter"
     assert or_meta.base_url == "https://openrouter.ai/api/v1"
     assert or_meta.api_key_field == "OPENROUTER_API_KEY"
-    assert or_meta.validation_url == "https://openrouter.ai/api/v1/auth/key"
+    assert or_meta.validation_url == "https://openrouter.ai/api/v1/key"
     assert or_meta.role == "llm"
     assert or_meta.label == "OpenRouter"
     assert or_meta.is_default is False
@@ -277,8 +277,7 @@ async def test_consumer_wiring_validation_service_llm(provider):
         assert result.ok is True
         assert result.code == "verified"
         expected_kwargs = {"headers": {"Authorization": "Bearer test-key"}}
-        if provider == "siliconflow":
-            expected_kwargs["allow_redirects"] = False
+        expected_kwargs["allow_redirects"] = False
         mock_get.assert_called_once_with(
             meta.validation_url,
             **expected_kwargs,
@@ -303,6 +302,7 @@ async def test_consumer_wiring_validation_service_speech():
         assert res_stt.code == "verified"
         mock_get.assert_called_once_with(
             dg_meta.validation_url,
+            allow_redirects=False,
             headers={"Authorization": "Token dg-secret-key"},
         )
 
@@ -316,6 +316,7 @@ async def test_consumer_wiring_validation_service_speech():
         assert res_tts.code == "verified"
         mock_get.assert_called_once_with(
             car_meta.validation_url,
+            allow_redirects=False,
             headers={
                 "X-API-Key": "cartesia-secret-key",
                 "Cartesia-Version": "2024-06-10",

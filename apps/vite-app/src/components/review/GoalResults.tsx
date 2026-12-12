@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useEffect } from "react";
 import { useSessionGoalsQuery } from "@/data/use-session-goals-query";
 import { zhCN } from "@/i18n/zh-CN";
 import type { SessionGoalResultStatus } from "@/lib/api";
@@ -21,10 +22,20 @@ const resultClasses: Record<SessionGoalResultStatus, string> = {
 
 export interface GoalResultsProps {
   readonly sessionId: string | null;
+  readonly onPracticeAchieved?: () => void;
 }
 
-export function GoalResults({ sessionId }: GoalResultsProps) {
+export function GoalResults({ sessionId, onPracticeAchieved }: GoalResultsProps) {
   const query = useSessionGoalsQuery(sessionId);
+  const achieved =
+    query.data?.session_id === sessionId &&
+    query.data?.execution?.status === "succeeded" &&
+    query.data.material_id?.startsWith("mat_practice_") &&
+    query.data.goals.some((goal) => goal.result === "achieved");
+  useEffect(() => {
+    // Analysis and the goal worker can finish in either order.
+    if (achieved) onPracticeAchieved?.();
+  }, [achieved, onPracticeAchieved, sessionId]);
 
   if (!sessionId) return null;
 

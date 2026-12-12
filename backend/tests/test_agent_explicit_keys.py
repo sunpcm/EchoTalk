@@ -601,7 +601,7 @@ def test_baseline_track_from_system_defaults_reads_settings_normally():
         mock_settings.CARTESIA_API_KEY = "system_ct_key_123"
 
         mock_stt.return_value = "sys_stt"
-        mock_llm.return_value = "sys_llm"
+        mock_llm.return_value = MagicMock(name="sys_llm")
         mock_tts.return_value = "sys_tts"
         mock_vad.return_value = "sys_vad"
 
@@ -609,10 +609,11 @@ def test_baseline_track_from_system_defaults_reads_settings_normally():
 
         assert plugins == {
             "stt": "sys_stt",
-            "llm": "sys_llm",
+            "llm": mock_llm.return_value,
             "tts": "sys_tts",
             "vad": "sys_vad",
         }
+        assert mock_llm.return_value._client._client.follow_redirects is False
         mock_stt.assert_called_once_with(api_key="system_dg_key_123")
         mock_llm.assert_called_once_with(
             model="sys-default-model",

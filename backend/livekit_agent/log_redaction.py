@@ -50,7 +50,7 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
         + _VALUE_CHARS
     ),
     re.compile(
-        r"(?i)(\b(?:x-api-key|xi-api-key|api[-_]key)['\"]?\s*[:=]\s*['\"]?)"
+        r"(?i)(\b(?:x-api-key|xi-api-key|api[-_]key|(?:encrypted_)?(?:stt|llm|tts|platform)_key)['\"]?\s*[:=]\s*['\"]?)"
         + _NOT_ALREADY_REDACTED
         + _VALUE_CHARS
     ),

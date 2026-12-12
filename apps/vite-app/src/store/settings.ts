@@ -6,6 +6,7 @@
 
 import { create } from "zustand";
 import {
+  ApiError,
   getUserSettings,
   updateUserSettings,
   type UserSettingsResponse,
@@ -248,6 +249,8 @@ interface SettingsStore {
   settings: UserSettingsResponse | null;
   /** 权威设置快照的单调水合版本 */
   settingsHydrationRevision: number;
+  /** 只有新的权威 GET 能解除阻断。主题响应、开关抽屉都不能替代重读。 */
+  voiceReloadReason: "read" | "conflict" | "unknown" | null;
   /** 是否正在加载设置 */
   loading: boolean;
   /** 是否正在保存设置 */
@@ -271,6 +274,7 @@ interface SettingsStore {
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   settings: null,
   settingsHydrationRevision: 0,
+  voiceReloadReason: null,
   loading: false,
   saving: false,
   error: null,
@@ -347,6 +351,8 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   },
 
   fetchSettings: async () => {
+    // 保存期间打开抽屉由抽屉在 PUT 结束后补读，避免 GET 跨过写入边界。
+    if (get().saving) return;
     const auth = getAuthSnapshot();
     if (auth.state !== "authenticated" || !auth.principal) {
       // TH-10: 未认证（anonymous/loading/misconfigured）直接失败关闭，拒绝所有设置 GET
@@ -442,6 +448,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         set({
           settings,
           theme: backendTheme,
+          voiceReloadReason: null,
           settingsHydrationRevision: get().settingsHydrationRevision + 1,
         });
       } else {
@@ -451,6 +458,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
             ...settings,
             theme: localTheme,
           },
+          voiceReloadReason: null,
           settingsHydrationRevision: get().settingsHydrationRevision + 1,
         });
       }
@@ -460,6 +468,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         return;
       }
       set({
+        voiceReloadReason: "read",
         error: err instanceof Error ? err.message : zhCN.errors.loadSettings,
       });
     } finally {
@@ -472,6 +481,8 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   },
 
   updateSettings: async (data: UserSettingsUpdate) => {
+    // 保存使用草稿读取到的版本，绝不从其他客户端或主题响应中补最新版本。
+    if (get().loading || get().voiceReloadReason) return { success: false, error: "stale" };
     const auth = getAuthSnapshot();
     if (auth.state !== "authenticated" || !auth.principal) {
       // TH-10: 未认证状态失败关闭，直接拒绝所有设置 PUT，保留本地状态，不发网络请求
@@ -557,12 +568,16 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       if (inFlightUpdate?.id !== currentRequestId || !isContextValid(currentOwner)) {
         return { success: false, error: "stale" };
       }
+      const status = err instanceof ApiError ? err.status : undefined;
+      const voiceReloadReason =
+        status === 409 ? "conflict" : status === 422 || status === 403 ? null : "unknown";
       const errorMessage = err instanceof Error ? err.message : zhCN.errors.saveSettings;
       if (inFlightUpdate?.id === currentRequestId) {
         inFlightUpdate = null;
       }
       set({
         saving: false,
+        voiceReloadReason,
         error: errorMessage,
       });
       return { success: false, error: errorMessage };
@@ -587,6 +602,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     set({
       settings: null,
       settingsHydrationRevision: nextSettingsHydrationRevision,
+      voiceReloadReason: null,
       loading: false,
       saving: false,
       error: null,

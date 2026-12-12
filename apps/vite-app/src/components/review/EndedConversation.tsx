@@ -9,6 +9,9 @@ import { zhCN } from "@/i18n/zh-CN";
 import { useAssessmentStore } from "@/store/assessment";
 import { useConversationStore } from "@/store/conversation";
 import { useAppStore } from "@/store/appStore";
+import type { GrammarErrorResponse } from "@/lib/api";
+import { arePrincipalsEqual, getAuthRevision, getAuthSnapshot, getPrincipalKey } from "@/lib/auth";
+import { readSpeakingDifficulty } from "@/lib/speakingDifficulty";
 import "./PracticeJournal.css";
 
 const tAssess = zhCN.assessment;
@@ -38,6 +41,46 @@ export function EndedConversation() {
     resetAssessment();
     goHome();
   }, [resetAssessment, goHome]);
+
+  const auth = getAuthSnapshot();
+  const revision = getAuthRevision();
+  const refreshPractice = useCallback(() => {
+    if (!sessionId) return;
+    void useAssessmentStore.getState().fetchKnowledgeStates(() => {
+      const current = useConversationStore.getState();
+      return (
+        getAuthRevision() === revision &&
+        current.sessionId === sessionId &&
+        current._sessionState.phase === "ended"
+      );
+    });
+  }, [sessionId, revision]);
+  function handlePractice(error: GrammarErrorResponse) {
+    const current = getAuthSnapshot();
+    const state = useConversationStore.getState();
+    const report = useAssessmentStore.getState();
+    if (
+      !sessionId ||
+      state.sessionId !== sessionId ||
+      state._sessionState.phase !== "ended" ||
+      state.agentError ||
+      report.loadState !== "loaded" ||
+      !report.grammarErrors.includes(error) ||
+      error.session_id !== sessionId ||
+      !error.practice?.goal_binding ||
+      auth.state !== "authenticated" ||
+      current.state !== "authenticated" ||
+      revision !== getAuthRevision() ||
+      !arePrincipalsEqual(auth.principal, current.principal)
+    )
+      return;
+
+    const difficulty = readSpeakingDifficulty(getPrincipalKey(current.principal));
+    handleGoHome();
+    const next = useConversationStore.getState();
+    next.setSelectedScenario(error.practice);
+    void next.startSession("scenario", undefined, difficulty);
+  }
 
   const handleRetry = useCallback(() => {
     if (!sessionId) return;
@@ -98,7 +141,12 @@ export function EndedConversation() {
   return (
     <JournalShell status={tConv.ended} onGoHome={handleGoHome}>
       {loadState === "loaded" && (
-        <PronunciationFeedback assessment={assessment} grammarErrors={grammarErrors} />
+        <PronunciationFeedback
+          assessment={assessment}
+          grammarErrors={grammarErrors}
+          practiceSessionId={sessionId}
+          onPractice={auth.state === "authenticated" ? handlePractice : undefined}
+        />
       )}
       {(loadState === "idle" || loadState === "pending" || loadState === "running") && (
         <AnalyzingView state={loadState === "running" ? "running" : "pending"} />
@@ -112,7 +160,10 @@ export function EndedConversation() {
         />
       )}
 
-      <GoalResults sessionId={sessionId} />
+      <GoalResults
+        sessionId={sessionId}
+        onPracticeAchieved={loadState === "loaded" ? refreshPractice : undefined}
+      />
 
       {loadState === "loaded" && knowledgeStates.length > 0 && (
         <section className="practice-journal__section" aria-label={tAssess.skillTreeTitle}>

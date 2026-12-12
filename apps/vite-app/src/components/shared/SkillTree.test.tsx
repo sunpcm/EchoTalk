@@ -10,7 +10,7 @@ describe("SkillTree accessibility", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders progressbar elements with accessibility attributes for skill mastery levels", () => {
+  it("reserves accessible mastery bars for pronunciation and handles older grammar data", () => {
     const states: KnowledgeStateResponse[] = [
       {
         id: "ks-1",
@@ -35,7 +35,7 @@ describe("SkillTree accessibility", () => {
     render(<SkillTree states={states} />);
 
     const progressbars = screen.getAllByRole("progressbar");
-    expect(progressbars).toHaveLength(2);
+    expect(progressbars).toHaveLength(1);
 
     expect(progressbars[0]).toHaveAttribute("aria-valuenow", "82");
     expect(progressbars[0]).toHaveAttribute("aria-valuemin", "0");
@@ -43,8 +43,52 @@ describe("SkillTree accessibility", () => {
     expect(progressbars[0]).toHaveAttribute("aria-valuetext", "82%");
     expect(progressbars[0]).toHaveAttribute("aria-label", "元音 /æ/ 发音");
 
-    expect(progressbars[1]).toHaveAttribute("aria-valuenow", "96");
-    expect(progressbars[1]).toHaveAttribute("aria-valuetext", "96%");
-    expect(progressbars[1]).toHaveAttribute("aria-label", "现在完成时");
+    expect(screen.getByText("现在完成时")).toBeInTheDocument();
+    expect(screen.getByText("暂无复练记录")).toBeInTheDocument();
+    expect(screen.queryByText("96%")).not.toBeInTheDocument();
+  });
+
+  it("shows positive evidence before the first correction, without invented mastery", () => {
+    render(
+      <SkillTree
+        states={[
+          {
+            skill_id: "verb_tense_past",
+            skill_name: "Simple past",
+            skill_category: "grammar",
+            correction_count: 0,
+            practice_successes: 1,
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("过去时态")).toBeInTheDocument();
+    expect(screen.getByText("累计 0 条纠错")).toBeInTheDocument();
+    expect(screen.getByText("已在 1 次复练中用对")).toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+  });
+
+  it("shows separately observed correct use instead of rounding two errors to 0%", () => {
+    const state: KnowledgeStateResponse = {
+      id: "ks-3",
+      user_id: "u1",
+      skill_id: "verb_tense_past",
+      skill_name: "Simple past",
+      skill_category: "grammar",
+      p_mastery: 0.0017331,
+      correction_count: 2,
+      practice_successes: 0,
+      updated_at: "2026-12-12T00:00:00Z",
+    };
+    const { rerender } = render(<SkillTree states={[state]} />);
+    expect(screen.getByText("过去时态")).toBeInTheDocument();
+    expect(screen.getByText("累计 2 条纠错")).toBeInTheDocument();
+    expect(screen.getByText("建议复练")).toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+    rerender(<SkillTree states={[{ ...state, practice_successes: 1 }]} />);
+    expect(screen.getByText("已在 1 次复练中用对")).toBeInTheDocument();
+    expect(screen.queryByText("建议复练")).not.toBeInTheDocument();
   });
 });

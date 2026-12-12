@@ -1,18 +1,14 @@
 import os
 import uuid
-from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from auth import CurrentUser
-from database import get_db
-from dependencies import get_current_user
-from main import app
 from models.knowledge import SEED_SKILLS, KnowledgeState, Skill
-from routers.curriculum import _build_system_prompt_template
+from services.curriculum_recommendations import _build_system_prompt_template
+from services.practice_goals import PRACTICE_SKILLS
+from tests.pg_owner_client import OwnerClient
 
 
 def _test_database_url() -> str | None:
@@ -24,66 +20,6 @@ def _test_database_url() -> str | None:
     if url.startswith("postgres://"):
         return url.replace("postgres://", "postgresql+asyncpg://", 1)
     return url
-
-
-class _CurriculumClientContext:
-    def __init__(
-        self,
-        session_factory,
-        user_id: uuid.UUID,
-        *,
-        override_user: bool = True,
-    ):
-        self.session_factory = session_factory
-        self.user_id = user_id
-        self.override_user = override_user
-        self.client: AsyncClient | None = None
-        self._saved_overrides: dict[Any, Any] = {}
-
-    async def __aenter__(self) -> AsyncClient:
-        self._saved_overrides = {
-            get_db: app.dependency_overrides.get(get_db),
-            get_current_user: app.dependency_overrides.get(get_current_user),
-        }
-
-        async def override_db():
-            async with self.session_factory() as db:
-                try:
-                    yield db
-                    await db.commit()
-                except Exception:
-                    await db.rollback()
-                    raise
-
-        app.dependency_overrides[get_db] = override_db
-        if self.override_user:
-
-            async def override_current_user() -> CurrentUser:
-                return CurrentUser(
-                    id=self.user_id,
-                    email=f"curriculum-{self.user_id}@example.test",
-                    issuer="urn:echotalk:test",
-                    subject=str(self.user_id),
-                )
-
-            app.dependency_overrides[get_current_user] = override_current_user
-        else:
-            app.dependency_overrides.pop(get_current_user, None)
-
-        self.client = AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url="http://testserver",
-        )
-        return self.client
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if self.client:
-            await self.client.aclose()
-        for dependency, saved in self._saved_overrides.items():
-            if saved is None:
-                app.dependency_overrides.pop(dependency, None)
-            else:
-                app.dependency_overrides[dependency] = saved
 
 
 @pytest.fixture
@@ -150,8 +86,8 @@ async def curriculum_pg_env():
                 user_id: uuid.UUID,
                 *,
                 override_user: bool = True,
-            ) -> _CurriculumClientContext:
-                return _CurriculumClientContext(
+            ) -> OwnerClient:
+                return OwnerClient(
                     session_factory,
                     user_id,
                     override_user=override_user,
@@ -195,6 +131,52 @@ async def test_curriculum_defaults_without_knowledge_state(curriculum_pg_env):
         "[Scenario] Business meeting greetings:"
         in payload["recommendations"][0]["system_prompt_template"]
     )
+
+
+@pytest.mark.asyncio
+async def test_first_past_tense_error_changes_default_to_bound_practice(
+    curriculum_pg_env,
+):
+    owner = await curriculum_pg_env.create_user()
+    async with curriculum_pg_env.client(owner) as client:
+        initial = (await client.get("/api/curriculum/next?include_goals=true")).json()
+        await curriculum_pg_env.set_mastery(owner, "verb_tense_past", 0.0017331)
+        await curriculum_pg_env.set_mastery(owner, "article_usage", 0.1)
+        await curriculum_pg_env.set_mastery(owner, "preposition", 0.2)
+        updated = (await client.get("/api/curriculum/next?include_goals=true")).json()
+    assert (
+        initial["recommendations"][0]["scenario_name"] == "business_meeting_greetings"
+    )
+    assert updated["target_level"] == "A2"
+    first = updated["recommendations"][0]
+    assert first["scenario_name"] == "yesterdays_trip"
+    assert first["focus_skills"] == ["verb_tense_past"]
+    assert first["goal_binding"]["material_id"] == "mat_practice_verb_tense_past"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mastery, level", [(0.01, "A2"), (0.4, "B1"), (0.7, "B2")])
+async def test_first_recommendation_records_the_actual_weakest_skill(
+    curriculum_pg_env, mastery, level
+):
+    skills = [row["id"] for row in SEED_SKILLS if row["category"] == "grammar"]
+    for skill in skills:
+        owner = await curriculum_pg_env.create_user()
+        await curriculum_pg_env.set_mastery(owner, skill, mastery)
+        for distractor in [other for other in skills if other != skill][:2]:
+            await curriculum_pg_env.set_mastery(owner, distractor, 0.8)
+        async with curriculum_pg_env.client(owner) as client:
+            current = (
+                await client.get("/api/curriculum/next?include_goals=true")
+            ).json()
+            legacy = (await client.get("/api/curriculum/next")).json()
+        assert current["target_level"] == level
+        first = current["recommendations"][0]
+        (goal,) = first["goal_binding"]["goals"]
+        assert PRACTICE_SKILLS[goal["goal_id"]] == skill
+        assert first["scenario_name"] not in {
+            item["scenario_name"] for item in legacy["recommendations"]
+        }
 
 
 @pytest.mark.asyncio

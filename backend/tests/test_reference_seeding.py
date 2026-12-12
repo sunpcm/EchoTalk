@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import (
 from models.knowledge import SEED_SKILLS, Skill
 from seed_reference_data import (
     _async_cli_main,
+    missing_skill_ids,
     parse_args,
     run_seed,
     seed_skills,
@@ -87,6 +88,31 @@ async def pg_schema():
 # ---------------------------------------------------------------------------
 # 1. 真实数据库回归测试
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_seed_rejects_incomplete_post_insert_catalog():
+    session = AsyncMock()
+    session.execute.return_value = MagicMock()
+    session.scalars.return_value = {s["id"] for s in SEED_SKILLS} - {"word_stress"} | {
+        "extension"
+    }
+    with pytest.raises(RuntimeError, match="播种后内置技能不完整"):
+        await seed_skills(session)
+
+
+@pytest.mark.asyncio
+async def test_catalog_check_distinguishes_extension_from_missing_builtin(pg_schema):
+    _, _, factory = pg_schema
+    async with factory() as db, db.begin():
+        assert await missing_skill_ids(db) == {s["id"] for s in SEED_SKILLS}
+        db.add_all(Skill(**s) for s in SEED_SKILLS if s["id"] != "article_usage")
+        db.add(Skill(id="extension", name="Extra", category="grammar"))
+        await db.flush()
+        assert await missing_skill_ids(db) == {"article_usage"}
+        assert await seed_skills(db) == 1
+        assert await seed_skills(db) == 0
+        assert not await missing_skill_ids(db)
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,9 @@ import { buildSettingsUpdate, type SettingsPayloadInput } from "./settingsPayloa
 
 describe("buildSettingsUpdate", () => {
   const baseInput: SettingsPayloadInput = {
+    voicePreset: "custom",
+    voiceRevision: 7,
+    platformKey: "",
     isCustomMode: false,
     sttProvider: "deepgram",
     llmProvider: "siliconflow",
@@ -13,7 +16,7 @@ describe("buildSettingsUpdate", () => {
     ttsKey: "",
   };
 
-  it("returns only is_custom_mode: false when custom mode is disabled", () => {
+  it("includes only mode and the captured voice revision when managed", () => {
     const input: SettingsPayloadInput = {
       ...baseInput,
       isCustomMode: false,
@@ -30,6 +33,7 @@ describe("buildSettingsUpdate", () => {
 
     expect(payload).toEqual({
       is_custom_mode: false,
+      voice_revision: 7,
     });
     expect(payload).not.toHaveProperty("stt_provider");
     expect(payload).not.toHaveProperty("llm_provider");
@@ -39,6 +43,40 @@ describe("buildSettingsUpdate", () => {
     expect(payload).not.toHaveProperty("llm_key");
     expect(payload).not.toHaveProperty("tts_key");
   });
+
+  it.each(["siliconflow", "openrouter"] as const)(
+    "isolates the %s platform from all role fields",
+    (voicePreset) => {
+      const input = {
+        ...baseInput,
+        isCustomMode: true,
+        voicePreset,
+        platformKey: "  synthetic-platform  ",
+        sttKey: "old-stt",
+        llmKey: "old-llm",
+        ttsKey: "old-tts",
+        llmModel: "old/model",
+      };
+      expect(buildSettingsUpdate(input)).toStrictEqual({
+        is_custom_mode: true,
+        voice_revision: 7,
+        voice_preset: voicePreset,
+        platform_key: "synthetic-platform",
+      });
+      expect(buildSettingsUpdate({ ...input, platformKey: "  " })).toStrictEqual({
+        is_custom_mode: true,
+        voice_revision: 7,
+        voice_preset: voicePreset,
+      });
+      expect(buildSettingsUpdate({ ...input, isCustomMode: false })).toStrictEqual({
+        is_custom_mode: false,
+        voice_revision: 7,
+      });
+      expect(buildSettingsUpdate({ ...input, voicePreset: "custom" })).not.toHaveProperty(
+        "platform_key",
+      );
+    },
+  );
 
   it("includes provider fields when custom mode is enabled with empty keys and empty model", () => {
     const input: SettingsPayloadInput = {
@@ -57,6 +95,8 @@ describe("buildSettingsUpdate", () => {
 
     expect(payload).toEqual({
       is_custom_mode: true,
+      voice_revision: 7,
+      voice_preset: "custom",
       stt_provider: "deepgram",
       llm_provider: "openrouter",
       tts_provider: "cartesia",
@@ -137,6 +177,8 @@ describe("buildSettingsUpdate", () => {
 
     expect(mixed).toEqual({
       is_custom_mode: true,
+      voice_revision: 7,
+      voice_preset: "custom",
       stt_provider: "deepgram",
       llm_provider: "siliconflow",
       tts_provider: "cartesia",
@@ -149,6 +191,7 @@ describe("buildSettingsUpdate", () => {
 
   it("does not mutate frozen input object", () => {
     const frozenInput = Object.freeze({
+      ...baseInput,
       isCustomMode: true,
       sttProvider: "deepgram",
       llmProvider: "siliconflow",
@@ -193,6 +236,8 @@ describe("buildSettingsUpdate", () => {
 
     const allowedKeys = new Set([
       "is_custom_mode",
+      "voice_revision",
+      "voice_preset",
       "stt_provider",
       "llm_provider",
       "tts_provider",

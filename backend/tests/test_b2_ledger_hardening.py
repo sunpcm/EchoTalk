@@ -11,6 +11,7 @@ import io
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -33,6 +34,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 VERSIONS = BACKEND / "alembic" / "versions"
 PG_DIALECT = postgresql.dialect()
 
+# Keep B2 SQL probes pinned to their original migration, independently of head.
+HEAD_REVISION = "voice_presets_v1"
 REVISION = "b2_ledger_hardening"
 PARENT = "b1_goal_evaluation"
 DATABASE_HOST = "127.0.0.1"
@@ -214,9 +217,16 @@ def _shape_branches() -> dict[str, str]:
 
 def test_revision_is_a_single_linear_head() -> None:
     script = ScriptDirectory(str(BACKEND / "alembic"))
-    revisions = {revision.revision: revision for revision in script.walk_revisions()}
+    history = list(script.walk_revisions())
+    revisions = {revision.revision: revision for revision in history}
+    assert script.get_heads() == [HEAD_REVISION]
+    assert revisions[HEAD_REVISION].down_revision == REVISION
     assert revisions[REVISION].down_revision == PARENT
-    assert set(script.get_heads()) == {REVISION}
+    assert history[0].revision == HEAD_REVISION
+    for child, parent in pairwise(history):
+        assert child.down_revision == parent.revision
+    assert history[-1].revision == "8a4b33719582"
+    assert history[-1].down_revision is None
 
 
 def test_upgrade_is_existing_table_alter_without_data_repair() -> None:
@@ -477,7 +487,7 @@ async def db() -> AsyncIterator[AsyncSession]:
             .all()
         )
         assert identity == (database_name, role, SERVER_VERSION_NUM)
-        assert versions == [REVISION]
+        assert versions == [HEAD_REVISION]
 
         async with AsyncSession(
             bind=connection,

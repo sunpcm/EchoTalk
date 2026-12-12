@@ -191,7 +191,8 @@ test.describe("Provider native select touch geometry and interaction", () => {
 
         const customModeSwitch = dialog.getByRole("switch");
         await expect(customModeSwitch).toBeVisible();
-        await customModeSwitch.click();
+        await expect(customModeSwitch).toBeChecked();
+        await dialog.getByRole("radio", { name: "高级组合" }).click();
 
         const providerFieldset = dialog.locator("fieldset");
         await expect(providerFieldset).toBeEnabled();
@@ -283,8 +284,8 @@ test("interactive controls are at least 44x44 at 390px on the dashboard and in s
 
   await page.getByRole("button", { name: "设置" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
-  // 打开自定义模式以渲染全部 Provider 表单控件
-  await page.getByRole("dialog").getByRole("switch").click();
+  // 新免费账号默认预选单平台，切换高级组合以渲染全部 Provider 表单控件。
+  await page.getByRole("dialog").getByRole("radio", { name: "高级组合" }).click();
   expect(await undersized("dialog.settings-drawer")).toEqual([]);
 });
 

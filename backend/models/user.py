@@ -114,6 +114,15 @@ class UserSettings(Base):
 
     __tablename__ = "user_settings"
     __table_args__ = (
+        CheckConstraint("voice_revision >= 0", name="ck_user_settings_voice_revision"),
+        CheckConstraint(
+            "(voice_preset = 'custom' AND encrypted_platform_key IS NULL"
+            " AND platform_key_version IS NULL AND NOT platform_is_valid)"
+            " OR (voice_preset IN ('siliconflow', 'openrouter')"
+            " AND encrypted_platform_key IS NOT NULL AND encrypted_platform_key <> ''"
+            " AND platform_key_version IS NOT NULL AND platform_key_version <> '')",
+            name="ck_user_settings_voice_preset",
+        ),
         CheckConstraint(
             "theme IN ('warm', 'cool', 'dark')",
             name="ck_user_settings_theme",
@@ -132,6 +141,18 @@ class UserSettings(Base):
 
     theme: Mapped[str] = mapped_column(
         String(20), nullable=False, default="warm", server_default="warm"
+    )
+
+    voice_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    voice_preset: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="custom", server_default="custom"
+    )
+    encrypted_platform_key: Mapped[str | None] = mapped_column(Text)
+    platform_key_version: Mapped[str | None] = mapped_column(String(100))
+    platform_is_valid: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
     )
 
     # 提供商选择

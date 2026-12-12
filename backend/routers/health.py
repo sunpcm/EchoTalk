@@ -18,6 +18,7 @@ from schemas.system_readiness import (
     SystemReadinessUnavailableResponse,
 )
 from services.system_readiness import SystemReadinessError, check_system_readiness
+from voice_presets import platform_configured, saved_preset
 
 router = APIRouter()
 
@@ -119,17 +120,31 @@ async def readiness_check(
                     "custom_unverified",
                     "Custom credentials require verification",
                 )
-            for role in real_roles:
-                provider = getattr(user_settings, f"{role}_provider", None)
-                provider_id = getattr(provider, "value", provider)
-                if provider_id not in PROVIDER_CATALOGS[role] or not configured(
-                    getattr(user_settings, f"encrypted_{role}_key", None)
-                ):
+            if saved_preset(user_settings) != "custom":
+                if not platform_configured(user_settings):
                     fail(
-                        role,
+                        "platform",
                         "custom_incomplete",
-                        "Custom provider configuration is incomplete",
+                        "Platform configuration is incomplete",
                     )
+                elif not getattr(user_settings, "platform_is_valid", False):
+                    fail(
+                        "platform",
+                        "custom_unverified",
+                        "Platform credentials require verification",
+                    )
+            else:
+                for role in real_roles:
+                    provider = getattr(user_settings, f"{role}_provider", None)
+                    provider_id = getattr(provider, "value", provider)
+                    if provider_id not in PROVIDER_CATALOGS[role] or not configured(
+                        getattr(user_settings, f"encrypted_{role}_key", None)
+                    ):
+                        fail(
+                            role,
+                            "custom_incomplete",
+                            "Custom provider configuration is incomplete",
+                        )
         elif real_roles:
             if user_obj.subscription_tier == SubscriptionTier.free:
                 fail(

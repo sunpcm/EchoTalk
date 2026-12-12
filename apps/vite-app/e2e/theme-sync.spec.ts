@@ -317,7 +317,7 @@ test.describe("CP-05 / A28 主题持久化可靠性与稳定选择器 E2E", () =
       // 等待设置加载完成，确保内容几何完全稳定
       await expect(dialog.getByRole("switch")).toBeVisible();
 
-      const radios = dialog.getByRole("radio");
+      const radios = dialog.getByRole("radiogroup", { name: "外观主题" }).getByRole("radio");
       const radioCount = await radios.count();
       expect(radioCount).toBe(3);
 

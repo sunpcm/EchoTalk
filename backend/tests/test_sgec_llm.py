@@ -4,6 +4,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from services.assessment_providers import TranscriptAssessmentInput
@@ -86,6 +87,7 @@ def test_parse_strict_json_rejects_invalid_values(text):
         "sgec_llm_invalid_json",
         "sgec_llm_not_object",
     }
+    assert exc_info.value.__cause__ is None and exc_info.value.__context__ is None
 
 
 def test_parse_strict_json_rejects_oversize_output():
@@ -102,6 +104,7 @@ def test_parse_strict_json_rejects_oversize_output():
         "https://user:pass@api.example.test/v1",
         "https://api.example.test/v1?debug=1",
         "https://api.example.test/v1#frag",
+        "https://api.example.test:private-canary/v1",
         "not a url",
     ],
 )
@@ -109,6 +112,7 @@ def test_validate_base_url_rejects_unsafe_values(url):
     with pytest.raises(SGECLLMError) as exc_info:
         validate_base_url(url)
     assert exc_info.value.code == "sgec_llm_invalid_base_url"
+    assert exc_info.value.__cause__ is None and exc_info.value.__context__ is None
 
 
 def test_validate_base_url_accepts_https_no_query_or_fragment():
@@ -154,6 +158,14 @@ async def test_fake_client_receives_explicit_sdk_arguments():
     assert kwargs["temperature"] == 0.0
     assert kwargs["max_tokens"] == 123
     assert kwargs["messages"][0]["role"] == "system"
+    prompt = kwargs["messages"][0]["content"]
+    assert "unique contiguous span of whole words" in prompt
+    assert "within one sentence of one turn" in prompt
+    assert "Keep numbers whole" in prompt
+    assert "each edit only once across skills" in prompt
+    assert "contraction and its expansion" in prompt
+    assert "at most one error per skill_tag" in prompt
+    assert "beyond case, spacing or punctuation" in prompt
     assert (
         "error_type value must be at most 50 characters"
         in kwargs["messages"][0]["content"]
@@ -225,6 +237,51 @@ async def test_transport_exception_maps_to_stable_code_without_leak():
 
     assert exc_info.value.code == "sgec_llm_transport_failed"
     assert "secret detail" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None and exc_info.value.__context__ is None
+    assert fake.closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (400, "sgec_llm_http_rejected"),
+        (401, "sgec_llm_http_rejected"),
+        (403, "sgec_llm_http_rejected"),
+        (404, "sgec_llm_http_rejected"),
+        (408, "sgec_llm_transport_failed"),
+        (409, "sgec_llm_transport_failed"),
+        (413, "sgec_llm_http_rejected"),
+        (422, "sgec_llm_http_rejected"),
+        (425, "sgec_llm_transport_failed"),
+        (429, "sgec_llm_transport_failed"),
+        (500, "sgec_llm_transport_failed"),
+        (501, "sgec_llm_http_rejected"),
+        (502, "sgec_llm_transport_failed"),
+        (503, "sgec_llm_transport_failed"),
+        (504, "sgec_llm_transport_failed"),
+        (505, "sgec_llm_http_rejected"),
+        (511, "sgec_llm_http_rejected"),
+    ],
+)
+async def test_http_error_classification_is_redacted(status, expected):
+    async def fail(**kwargs):
+        request = httpx.Request("POST", "https://sgec.invalid/private-canary")
+        response = httpx.Response(status, request=request)
+        response.raise_for_status()
+
+    fake = _FakeClient(None)
+    fake._create = fail
+    source = SGECLLMPayloadSource(
+        model="model", allowed_skill_tags={"article_usage"}, client=fake
+    )
+    with pytest.raises(SGECLLMError) as caught:
+        await source(TranscriptAssessmentInput("a elephant"))
+
+    assert caught.value.code == expected
+    assert "private-canary" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
     assert fake.closed is True
 
 
@@ -282,6 +339,40 @@ async def test_timeout_covers_entire_sdk_call():
 
     assert exc_info.value.code == "sgec_llm_timeout"
     assert fake.closed is True
+
+
+@pytest.mark.asyncio
+async def test_sdk_valid_envelope_is_still_decoded_once():
+    calls = 0
+
+    def respond(request):
+        nonlocal calls
+        calls += 1
+        assert not json.loads(request.content).get("stream")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": _payload()},
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
+    source = SGECLLMPayloadSource(
+        model="test",
+        allowed_skill_tags={"article_usage"},
+        api_key="dummy",
+        base_url="https://sgec.invalid/v1",
+        http_client=client,
+    )
+    result = await source(TranscriptAssessmentInput("a elephant"))
+    assert result == json.loads(_payload())
+    assert calls == 1
+    assert client.is_closed
 
 
 @pytest.mark.asyncio

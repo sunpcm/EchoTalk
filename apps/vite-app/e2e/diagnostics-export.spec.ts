@@ -114,7 +114,7 @@ test("previews and copies real safe logs, clears locally, and preserves provider
   }
   expect(await preview.inputValue()).not.toContain("canary");
   expect(await preview.getAttribute("readonly")).not.toBeNull();
-  await dialog.getByRole("switch").click();
+  await dialog.getByRole("radio", { name: "高级组合" }).click();
   const key = dialog.locator("#llm-key-input");
   await key.fill("synthetic-draft-key-canary");
   expect(

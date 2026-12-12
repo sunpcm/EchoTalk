@@ -2,11 +2,11 @@
 EchoTalk 自定义凭据解析器 (RF-09 CredentialResolver)。
 
 负责自定义轨 (BYOK) 用户凭据的预检、解密与结构化安全封装：
-1. 保持严格 6 项预检顺序（stt_provider -> llm_provider -> tts_provider ->
+1. 单平台检查凭据与验证状态后只解密一次。高级组合保持严格 6 项预检顺序（stt_provider -> llm_provider -> tts_provider ->
    encrypted_stt_key -> encrypted_llm_key -> encrypted_tts_key）。
 2. 全部预检齐备前零解密；任一解密失败后续零解密。
 3. 解密失败固定安全错误码与脱敏消息，不泄露原始异常正文或密钥。
-4. 返回不可变 ResolvedCustomCredentials 快照，密钥字段完全排除在 repr/str 之外。
+4. 返回不可变凭据快照，密钥字段完全排除在 repr/str 之外。
 5. 独立纯净边界：不导入 LiveKit SDK、不导入 PluginFactory、不构造插件实例、不修改环境变量。
 """
 
@@ -15,6 +15,7 @@ from typing import Any
 
 from agent_analysis_contract import KnownAgentErrorCode
 from livekit_agent.plugin_errors import PluginInitError
+from voice_presets import PLATFORM_MODELS, platform_verified, saved_preset
 
 
 def decrypt_api_key(ciphertext: str, key_version: str | None) -> Any:
@@ -57,6 +58,18 @@ class ResolvedCustomCredentials:
         return self.__repr__()
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedPlatformCredential:
+    """One fixed destination for all voice roles and the isolated hint client."""
+
+    provider: str
+    api_key: str = field(repr=False)
+
+    @property
+    def model(self) -> str:
+        return PLATFORM_MODELS[self.provider]
+
+
 class CredentialResolver:
     """自定义轨凭据预检与解密解析器。"""
 
@@ -65,21 +78,44 @@ class CredentialResolver:
         cls,
         user_settings: Any,
         default_llm_model: str,
-    ) -> ResolvedCustomCredentials:
+        default_llm_provider: str = "siliconflow",
+    ) -> ResolvedCustomCredentials | ResolvedPlatformCredential:
         """
-        根据用户配置进行 6 项预检并按顺序解密自定义 Key。
+        单平台只解析一次平台凭据。高级组合按六项预检后逐路解密。
 
         参数:
             user_settings: UserSettings ORM 对象或具备同名字段的对象
-            default_llm_model: 默认 LLM 模型标识符（当 user_settings.llm_model 未设置时使用）
+            default_llm_model: 部署默认型号，仅同供应商的高级组合可以沿用
+            default_llm_provider: 部署默认供应商
 
         返回:
-            ResolvedCustomCredentials 不可变凭据快照
+            独立平台凭据或高级组合的不可变快照
 
         异常:
             PluginInitError: 任一预检缺失或任一密钥解密失败
         """
         us = user_settings
+        preset = saved_preset(us)
+        if preset != "custom":
+            if not (
+                getattr(us, "is_custom_mode", False)
+                and getattr(us, "is_custom_verified", False)
+                and platform_verified(us)
+            ):
+                raise PluginInitError(
+                    KnownAgentErrorCode.CUSTOM_KEY_INVALID.value,
+                    "平台凭据未配置或未验证，请重新保存密钥。",
+                )
+            try:
+                key = decrypt_api_key(
+                    us.encrypted_platform_key, us.platform_key_version
+                ).plaintext
+            except Exception:
+                raise PluginInitError(
+                    KnownAgentErrorCode.CUSTOM_KEY_INVALID.value,
+                    "API Key 解密失败，请重新保存密钥。",
+                ) from None
+            return ResolvedPlatformCredential(preset, key)
 
         # ── 1. 严格 6 项必填预检（3 providers -> 3 encrypted keys） ──
         if not getattr(us, "stt_provider", None):
@@ -115,6 +151,12 @@ class CredentialResolver:
             raise PluginInitError(
                 KnownAgentErrorCode.CUSTOM_KEY_INVALID.value,
                 "自定义模式下 TTS API Key 未配置。请在设置页面输入密钥。",
+            )
+
+        if getattr(us, "is_custom_verified", True) is False:
+            raise PluginInitError(
+                KnownAgentErrorCode.CUSTOM_KEY_INVALID.value,
+                "高级组合未验证，请在设置页面重新保存。",
             )
 
         # ── 2. 依次解密（严格保证失败时零后续解密，不泄露异常正文） ──
@@ -158,7 +200,11 @@ class CredentialResolver:
         tts_provider_str = getattr(tts_p, "value", tts_p)
 
         user_model = getattr(us, "llm_model", None)
-        model = user_model or default_llm_model
+        model = user_model or (
+            default_llm_model
+            if llm_provider_str == default_llm_provider
+            else PLATFORM_MODELS.get(llm_provider_str, "")
+        )
 
         return ResolvedCustomCredentials(
             stt_provider=str(stt_provider_str),

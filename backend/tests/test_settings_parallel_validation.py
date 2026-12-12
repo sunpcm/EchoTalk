@@ -128,6 +128,10 @@ async def test_three_roles_enter_in_parallel_with_barrier(mock_db_with_settings)
                 "/api/user/settings",
                 json={
                     "stt_key": "stt-secret",
+                    "is_custom_mode": True,
+                    "voice_preset": "custom",
+                    "voice_revision": 0,
+                    "llm_provider": "siliconflow",
                     "llm_key": "llm-secret",
                     "tts_key": "tts-secret",
                 },
@@ -198,6 +202,10 @@ async def test_reverse_completion_order_preserves_failure_order(
                 "/api/user/settings",
                 json={
                     "stt_key": "stt-val",
+                    "is_custom_mode": True,
+                    "voice_preset": "custom",
+                    "voice_revision": 0,
+                    "llm_provider": "siliconflow",
                     "llm_key": "llm-val",
                     "tts_key": "tts-val",
                 },
@@ -272,6 +280,10 @@ async def test_total_timeout_preserves_completed_and_cancels_pending(
                 "/api/user/settings",
                 json={
                     "stt_key": "stt-secret",
+                    "is_custom_mode": True,
+                    "voice_preset": "custom",
+                    "voice_revision": 0,
+                    "llm_provider": "siliconflow",
                     "llm_key": "llm-secret",
                     "tts_key": "tts-secret",
                 },
@@ -336,7 +348,11 @@ async def test_single_role_and_zero_role_no_extra_tasks(mock_db_with_settings):
             mock_tts.reset_mock()
 
             resp3 = await client.put(
-                "/api/user/settings", json={"llm_provider": "openrouter"}
+                "/api/user/settings",
+                json={
+                    "llm_provider": "openrouter",
+                    "voice_revision": resp2.json()["voice_revision"],
+                },
             )
             assert resp3.status_code == 200
             mock_stt.assert_not_called()

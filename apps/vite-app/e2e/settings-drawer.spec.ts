@@ -1,6 +1,18 @@
 import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
+  // 这些键盘与禁用态用例从已有的托管配置进入。首次配置独立覆盖。
+  const fixture = crypto.randomUUID();
+  await page.route("**/api/user/settings", async (route, request) => {
+    await route.continue({
+      headers: {
+        ...request.headers(),
+        "x-e2e-settings-fixture": fixture,
+        "x-e2e-settings-tier": "pro",
+        "x-e2e-settings-initial": "managed",
+      },
+    });
+  });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "AI 英语口语练习" })).toBeVisible();
 });
@@ -94,26 +106,22 @@ test.describe("SettingsDrawer Cross-Platform Accessibility & Viewport", () => {
       dialog.getByRole("radio", { name: "暖色外观主题" }),
       dialog.getByRole("radio", { name: "冷色外观主题" }),
       dialog.getByRole("radio", { name: "黑色外观主题" }),
+      dialog.getByRole("switch"),
+      saveBtn,
       dialog.getByRole("textbox", { name: "诊断记录预览" }),
       dialog.getByRole("button", { name: "复制诊断记录" }),
       dialog.getByRole("button", { name: "清空诊断记录" }),
-      dialog.getByRole("switch"),
-      saveBtn,
     ];
     for (const target of forwardSequence) {
       await page.keyboard.press("Tab");
       await expect(target).toBeFocused();
     }
 
-    await expect(saveBtn).toBeFocused();
-
-    // 再次按 Tab 回到关闭按钮
+    // 诊断区位于保存按钮之后，验证整个循环和逆序返回。
     await page.keyboard.press("Tab");
     await expect(closeBtn).toBeFocused();
-
-    // 反向 Shift+Tab：从关闭按钮反向，第一步必须直接聚焦到“保存设置”
     await page.keyboard.press("Shift+Tab");
-    await expect(saveBtn).toBeFocused();
+    await expect(forwardSequence.at(-1)!).toBeFocused();
 
     // 逐个反向验证，最后回到 Close；不依赖固定 Tab 次数。
     for (const target of [...forwardSequence.slice(0, -1)].reverse()) {
@@ -158,13 +166,19 @@ test.describe("SettingsDrawer Cross-Platform Accessibility & Viewport", () => {
     // 显式断言遍历过程中必须能够到达 Save 按钮
     expect(saveReached).toBe(true);
 
-    // 从 Save 按 Tab 循环回到 Close
-    await page.keyboard.press("Tab");
-    await expect(closeBtn).toBeFocused();
-
-    // 反向 Shift+Tab，第一步必须直接聚焦到 Save 按钮
-    await page.keyboard.press("Shift+Tab");
-    await expect(saveBtn).toBeFocused();
+    const tail = [
+      dialog.getByRole("textbox", { name: "诊断记录预览" }),
+      dialog.getByRole("button", { name: "复制诊断记录" }),
+      dialog.getByRole("button", { name: "清空诊断记录" }),
+    ];
+    for (const target of [...tail, closeBtn]) {
+      await page.keyboard.press("Tab");
+      await expect(target).toBeFocused();
+    }
+    for (const target of [...tail.reverse(), saveBtn]) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(target).toBeFocused();
+    }
   });
 
   test("closes when clicking backdrop, but does not close when clicking inside dialog", async ({
@@ -252,31 +266,6 @@ test.describe("SettingsDrawer Cross-Platform Accessibility & Viewport", () => {
     expect(settingsPutCount).toBe(0);
 
     // 正对照：同一个监听器必须观察到真实保存按钮发出的 PUT，避免路径错误造成假绿。
-    // Fake API 没有实现设置 PUT，仅为接下来的显式保存返回合成响应。
-    await page.route("**/api/user/settings", async (route, request) => {
-      if (request.method() !== "PUT") {
-        await route.continue();
-        return;
-      }
-      await route.fulfill({
-        json: {
-          is_custom_mode: request.postDataJSON().is_custom_mode,
-          is_custom_verified: false,
-          subscription_tier: "free",
-          theme: "warm",
-          stt_provider: null,
-          llm_provider: null,
-          llm_model: null,
-          tts_provider: null,
-          has_stt_key: false,
-          has_llm_key: false,
-          has_tts_key: false,
-          stt_status: "unconfigured",
-          llm_status: "unconfigured",
-          tts_status: "unconfigured",
-        },
-      });
-    });
     await settingsBtn.click();
     await expect(dialog).toBeVisible();
     const [saveResponse] = await Promise.all([

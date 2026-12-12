@@ -16,22 +16,30 @@ const isUuid = (value) =>
   typeof value === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
-async function readObject(request, response) {
+const INVALID_SETTINGS = "Invalid settings.";
+
+async function readObject(request, response, { settings = false } = {}) {
   try {
-    const body = await readJson(request);
+    const body = await readJson(request, { allowEmpty: !settings });
     if (body && typeof body === "object" && !Array.isArray(body)) return body;
   } catch {
     // 与新接口的模型校验一致：错误正文不能带入请求内容或密钥。
   }
-  sendJson(response, 422, { detail: "Invalid request body" });
+  sendJson(response, 422, { detail: settings ? INVALID_SETTINGS : "Invalid request body" });
   return null;
 }
 
-function defaultSettings() {
+function defaultSettings(headers) {
+  const tier = headers["x-e2e-settings-tier"];
+  const managed = tier === "pro" && headers["x-e2e-settings-initial"] === "managed";
   return {
-    is_custom_mode: false,
+    is_custom_mode: !managed,
+    voice_revision: managed ? 1 : 0,
     is_custom_verified: false,
-    subscription_tier: "free",
+    subscription_tier: tier === "pro" ? "pro" : "free",
+    voice_preset: "custom",
+    has_platform_key: false,
+    platform_status: "unconfigured",
     theme: "warm",
     stt_provider: null,
     llm_provider: null,
@@ -47,62 +55,136 @@ function defaultSettings() {
 }
 
 function updateSettings(current, body, validationFixture) {
+  const invalid = { status: 422, detail: INVALID_SETTINGS };
+  const reject = (role, code) => ({
+    status: 422,
+    detail: { code: "provider_key_validation_failed", providers: { [role]: code } },
+  });
   const choices = {
     theme: ["warm", "cool", "dark"],
+    voice_preset: ["custom", "siliconflow", "openrouter"],
     stt_provider: ["deepgram"],
     llm_provider: ["siliconflow", "openrouter"],
     tts_provider: ["cartesia"],
   };
+  const roles = ["stt", "llm", "tts"];
+  const roleFields = ["llm_model", ...roles.flatMap((role) => [role + "_provider", role + "_key"])];
+  const allowed = new Set([
+    "theme",
+    "voice_preset",
+    "voice_revision",
+    "platform_key",
+    "is_custom_mode",
+    ...roleFields,
+  ]);
+  if (Object.keys(body).some((name) => !allowed.has(name))) return invalid;
   for (const [name, values] of Object.entries(choices)) {
-    if (body[name] != null && !values.includes(body[name]))
-      return { status: 422, detail: "Invalid settings" };
+    if (body[name] != null && !values.includes(body[name])) return invalid;
   }
-  if (body.is_custom_mode != null && typeof body.is_custom_mode !== "boolean") {
-    return { status: 422, detail: "Invalid settings" };
+  if (body.is_custom_mode != null && typeof body.is_custom_mode !== "boolean") return invalid;
+  for (const name of ["llm_model", "stt_key", "llm_key", "tts_key", "platform_key"]) {
+    const value = body[name];
+    if (value == null) continue;
+    if (typeof value !== "string" || !value.trim()) return invalid;
+    if (name === "llm_model" ? [...value].length > 100 : /[\r\n\x00]/.test(value)) return invalid;
   }
-  for (const name of ["llm_model", "stt_key", "llm_key", "tts_key"]) {
-    if (body[name] != null && (typeof body[name] !== "string" || !body[name].trim())) {
-      return { status: 422, detail: "Invalid settings" };
-    }
-  }
-  if (body.is_custom_mode === false) {
+  const revisionProvided = Object.hasOwn(body, "voice_revision");
+  if (revisionProvided && (!Number.isSafeInteger(body.voice_revision) || body.voice_revision < 0))
+    return invalid;
+  const writesVoice = Object.keys(body).some(
+    (field) => field !== "theme" && field !== "voice_revision" && body[field] != null,
+  );
+  if ((writesVoice || revisionProvided) && (body.voice_revision ?? 0) !== current.voice_revision)
+    return { status: 409, detail: { code: "voice_settings_conflict" } };
+  if (body.is_custom_mode === false && current.subscription_tier === "free") {
     return { status: 403, detail: "Free tier users cannot disable custom mode." };
   }
-  const next = { ...current };
-  for (const name of [
-    "is_custom_mode",
-    "theme",
-    "stt_provider",
-    "llm_provider",
-    "llm_model",
-    "tts_provider",
-  ]) {
-    if (body[name] != null)
-      next[name] = typeof body[name] === "string" ? body[name].trim() : body[name];
+  if (
+    body.llm_key != null &&
+    (body.is_custom_mode !== true || body.voice_preset !== "custom" || !body.llm_provider)
+  ) {
+    return {
+      status: 422,
+      detail: {
+        code: "voice_client_update_required",
+        message: "请更新客户端后重新选择供应商并输入密钥。",
+      },
+    };
   }
+  const hasRoles = roleFields.some((name) => Object.hasOwn(body, name));
+  const target = body.voice_preset ?? current.voice_preset;
+  if (
+    (body.is_custom_mode === false && hasRoles) ||
+    (body.voice_preset != null && body.is_custom_mode !== true) ||
+    (target !== "custom" && hasRoles)
+  )
+    return reject("platform", "conflicting_settings");
+  if (body.platform_key != null && (!body.voice_preset || target === "custom"))
+    return reject("platform", "missing_provider");
+  if (current.voice_preset !== "custom" && !body.voice_preset && body.is_custom_mode === true)
+    return reject("platform", "preset_required");
+
+  // 只提交整份校验成功的状态快照，绝不缓存请求或明文。
+  const next = {
+    ...current,
+    voice_preset: target,
+    voice_revision: current.voice_revision + (writesVoice ? 1 : 0),
+    theme: body.theme ?? current.theme,
+    is_custom_mode: body.is_custom_mode ?? current.is_custom_mode,
+  };
+  if (target !== "custom") {
+    if (body.platform_key != null) {
+      if (!/^[!-~]+$/.test(body.platform_key.trim())) return reject("platform", "invalid_key");
+      if (validationFixture !== "verified") return reject("platform", "provider_error");
+      next.has_platform_key = true;
+      next.platform_status = "verified";
+    } else if (
+      body.voice_preset &&
+      (target !== current.voice_preset ||
+        !current.has_platform_key ||
+        current.platform_status !== "verified")
+    ) {
+      return reject("platform", "missing_key");
+    }
+    next.is_custom_verified = next.platform_status === "verified" && next.has_platform_key;
+    return { settings: next };
+  }
+  next.has_platform_key = false;
+  next.platform_status = "unconfigured";
+  const returning = current.voice_preset !== "custom";
+  if (returning && roles.some((role) => !body[role + "_provider"]))
+    return reject("platform", "custom_settings_required");
   const providers = {};
-  for (const role of ["stt", "llm", "tts"]) {
-    const changed =
-      body[`${role}_key`] != null ||
-      (body[`${role}_provider`] != null &&
-        body[`${role}_provider`] !== current[`${role}_provider`]);
-    if (!changed) continue;
-    next[`has_${role}_key`] = body[`${role}_key`] != null || current[`has_${role}_key`];
-    const canValidate = next[`${role}_provider`] && next[`has_${role}_key`];
-    // 不访问真实 Provider，不持久化明文；验证成功只允许显式 Fake fixture。
-    if (canValidate && validationFixture !== "verified") providers[role] = "provider_error";
-    next[`${role}_status`] = next[`has_${role}_key`]
-      ? canValidate && validationFixture === "verified"
-        ? "verified"
-        : "error"
-      : "unconfigured";
+  for (const role of roles) {
+    const provider = role + "_provider";
+    const key = role + "_key";
+    const hasKey = "has_" + key;
+    const status = role + "_status";
+    next[provider] = body[provider] ?? current[provider];
+    if (body[key] == null) {
+      if (
+        (next[provider] !== current[provider] && current[hasKey]) ||
+        (returning && (!current[hasKey] || current[status] !== "verified"))
+      )
+        return reject(role, "missing_key");
+      continue;
+    }
+    if (!next[provider]) return reject(role, "missing_provider");
+    if (validationFixture !== "verified") providers[role] = "provider_error";
+    next[hasKey] = true;
+    next[status] = "verified";
   }
   if (Object.keys(providers).length) {
     return { status: 422, detail: { code: "provider_key_validation_failed", providers } };
   }
-  next.is_custom_verified = ["stt", "llm", "tts"].every(
-    (role) => next[`${role}_status`] === "verified",
-  );
+  const model = body.llm_model?.trim();
+  next.llm_model =
+    next.llm_provider === current.llm_provider
+      ? (model ?? current.llm_model)
+      : model && model !== current.llm_model
+        ? model
+        : null;
+  next.is_custom_verified = roles.every((role) => next[role + "_status"] === "verified");
   return { settings: next };
 }
 
@@ -352,12 +434,12 @@ function userDataExportFixture() {
   };
 }
 
-async function readJson(request) {
+async function readJson(request, { allowEmpty = true } = {}) {
   const chunks = [];
   for await (const chunk of request) {
     chunks.push(chunk);
   }
-  if (chunks.length === 0) return {};
+  if (chunks.length === 0) return allowEmpty ? {} : null;
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
@@ -1001,17 +1083,17 @@ const server = createServer(async (request, response) => {
       response,
       200,
       settingsFixtures.get(request.headers["x-e2e-settings-fixture"] ?? "default") ??
-        defaultSettings(),
+        defaultSettings(request.headers),
     );
     return;
   }
 
   if (method === "PUT" && pathname === "/api/user/settings") {
-    const body = await readObject(request, response);
+    const body = await readObject(request, response, { settings: true });
     if (!body) return;
     const fixture = request.headers["x-e2e-settings-fixture"] ?? "default";
     const result = updateSettings(
-      settingsFixtures.get(fixture) ?? defaultSettings(),
+      settingsFixtures.get(fixture) ?? defaultSettings(request.headers),
       body,
       request.headers["x-e2e-provider-validation"],
     );

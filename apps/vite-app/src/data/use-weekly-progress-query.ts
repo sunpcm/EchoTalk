@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { DashboardProgress } from "./dashboard-progress";
 import {
   getWeeklyProgress,
   listSessions,
@@ -99,6 +100,7 @@ export function useWeeklyProgressQuery(): WeeklyProgressQueryView {
   );
   const [selected, setSelected] = useState("");
   const [zeroWindowReady, setZeroWindowReady] = useState(false);
+  const dashboardProgress = useContext(DashboardProgress);
   const actionsRef = useRef<Actions | null>(null);
 
   useEffect(() => {
@@ -405,6 +407,14 @@ export function useWeeklyProgressQuery(): WeeklyProgressQueryView {
     };
 
     actionsRef.current = { refresh, select, history: loadHistory, more: loadMore };
+    const unsubscribeProgress = dashboardProgress?.subscribe(() => {
+      // 结束前发出的周请求不能被普通的并发合并复用。cancel 可能退回旧 ready，
+      // 先丢弃请求归属，防止把旧周当作本次成功并提前拉取历史。
+      pendingWeeklyOrigin = null;
+      weekly.cancel();
+      refresh();
+      scheduleMidnight();
+    });
     const unsubscribeAuth = subscribeAuthSnapshot(() => {
       refresh();
     });
@@ -452,13 +462,14 @@ export function useWeeklyProgressQuery(): WeeklyProgressQueryView {
       clearTimeout(midnight);
       clearInterval(contextCheck);
       window.removeEventListener("focus", checkContext);
+      unsubscribeProgress?.();
       unsubscribeAuth();
       unsubscribeLifecycle();
       history.dispose();
       weekly.dispose();
       adapter.dispose();
     };
-  }, []);
+  }, [dashboardProgress]);
 
   const days = weeklyState.items[0]?.days ?? [];
   const paused = weeklyState.paused;

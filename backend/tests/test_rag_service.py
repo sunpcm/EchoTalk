@@ -120,6 +120,106 @@ EXPECTED_CATALOG = [
         ("verb_tense_past", "word_stress"),
         10,
     ),
+    (
+        "mat_practice_verb_tense_past",
+        "yesterdays_trip",
+        "A2",
+        2,
+        "grammar",
+        "verb_tense_past",
+        ("verb_tense_past",),
+        11,
+    ),
+    (
+        "mat_practice_article_usage",
+        "order_a_snack",
+        "A2",
+        2,
+        "grammar",
+        "article_usage",
+        ("article_usage",),
+        12,
+    ),
+    (
+        "mat_practice_verb_tense_present",
+        "daily_commute",
+        "A2",
+        2,
+        "grammar",
+        "verb_tense_present",
+        ("verb_tense_present",),
+        13,
+    ),
+    (
+        "mat_practice_subject_verb_agreement",
+        "a_friends_routine",
+        "A2",
+        2,
+        "grammar",
+        "subject_verb_agreement",
+        ("subject_verb_agreement",),
+        14,
+    ),
+    (
+        "mat_practice_preposition",
+        "station_meetup",
+        "A2",
+        2,
+        "grammar",
+        "preposition",
+        ("preposition",),
+        15,
+    ),
+    (
+        "mat_practice_verb_tense_past_b2",
+        "lost_city_pass",
+        "B2",
+        4,
+        "grammar",
+        "verb_tense_past",
+        ("verb_tense_past",),
+        16,
+    ),
+    (
+        "mat_practice_article_usage_b2",
+        "catering_change",
+        "B2",
+        4,
+        "grammar",
+        "article_usage",
+        ("article_usage",),
+        17,
+    ),
+    (
+        "mat_practice_verb_tense_present_b2",
+        "commuter_survey",
+        "B2",
+        4,
+        "grammar",
+        "verb_tense_present",
+        ("verb_tense_present",),
+        18,
+    ),
+    (
+        "mat_practice_subject_verb_agreement_b2",
+        "a_colleagues_schedule",
+        "B2",
+        4,
+        "grammar",
+        "subject_verb_agreement",
+        ("subject_verb_agreement",),
+        19,
+    ),
+    (
+        "mat_practice_preposition_b2",
+        "train_delay",
+        "B2",
+        4,
+        "grammar",
+        "preposition",
+        ("preposition",),
+        20,
+    ),
 ]
 
 
@@ -150,7 +250,7 @@ def _material(
     )
 
 
-def test_versioned_catalog_matches_all_ten_seed_materials():
+def test_versioned_catalog_matches_original_and_practice_materials():
     catalog = get_material_catalog()
     actual = [
         (
@@ -169,7 +269,7 @@ def test_versioned_catalog_matches_all_ten_seed_materials():
     assert isinstance(catalog, tuple)
     assert actual == EXPECTED_CATALOG
     assert all(item.document.strip() for item in catalog)
-    assert len({item.id for item in catalog}) == 10
+    assert len({item.id for item in catalog}) == 20
 
 
 @pytest.mark.parametrize(
@@ -270,17 +370,26 @@ def test_cefr_boundaries_case_fallback_and_top_k_behaviour():
 
     assert [item.id for item in lowercase_b1] == [
         "mat_articles_b2",
+        "mat_practice_article_usage_b2",
         "mat_restaurant_b1",
         "mat_biz_greet_b1",
         "mat_past_perfect_b2",
         "mat_hotel_checkin_b1",
         "mat_presentation_b2",
+        "mat_practice_verb_tense_past_b2",
+        "mat_practice_verb_tense_present_b2",
+        "mat_practice_subject_verb_agreement_b2",
     ]
     assert [item.id for item in lowercase_b2] == [
         "mat_articles_b2",
+        "mat_practice_article_usage_b2",
         "mat_past_perfect_b2",
         "mat_presentation_b2",
         "mat_job_interview_c1",
+        "mat_practice_verb_tense_past_b2",
+        "mat_practice_verb_tense_present_b2",
+        "mat_practice_subject_verb_agreement_b2",
+        "mat_practice_preposition_b2",
     ]
     assert [item.id for item in invalid_level] == [item.id for item in lowercase_b1]
     assert [item.id for item in whitespace_b2] == [item.id for item in lowercase_b1]
@@ -307,6 +416,11 @@ def test_empty_or_unmatched_skills_use_priority_and_id_fallback():
         "mat_restaurant_b1",
         "mat_articles_b2",
         "mat_presentation_b2",
+        "mat_practice_verb_tense_past_b2",
+        "mat_practice_article_usage_b2",
+        "mat_practice_verb_tense_present_b2",
+        "mat_practice_subject_verb_agreement_b2",
+        "mat_practice_preposition_b2",
     ]
     assert [item.id for item in unmatched] == [item.id for item in empty]
     assert all(item.difficulty_cefr in {"B1", "B2"} for item in empty)
@@ -417,5 +531,5 @@ def test_seed_module_is_offline_deterministic_and_cwd_independent(tmp_path):
     assert first.stdout == second.stdout
     assert first.stderr == ""
     assert second.stderr == ""
-    assert "Validated 10 offline teaching materials." in first.stdout
+    assert "Validated 20 offline teaching materials." in first.stdout
     assert "Catalog SHA-256:" in first.stdout

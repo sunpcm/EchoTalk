@@ -296,7 +296,10 @@ async def test_validate_provider_keys_failure_preserves_order():
         tts_provider=TTSProvider.cartesia,
     )
     body = UserSettingsUpdate(
+        is_custom_mode=True,
+        voice_preset="custom",
         stt_key="k-stt",
+        llm_provider="siliconflow",
         llm_key="k-llm",
         tts_key="k-tts",
     )
@@ -338,6 +341,7 @@ def test_apply_settings_update_field_writes_and_verified_flag():
     row = DummyUserSettings()
     body = UserSettingsUpdate(
         is_custom_mode=True,
+        voice_preset="custom",
         theme="cool",
         stt_provider="deepgram",
         llm_provider="siliconflow",
@@ -376,7 +380,7 @@ def test_apply_settings_update_field_writes_and_verified_flag():
     # 2) 全 valid (STT=True, LLM=True, TTS=True) -> is_custom_verified 应为 True
     apply_settings_update(
         row,
-        UserSettingsUpdate(),
+        UserSettingsUpdate(tts_provider="cartesia", voice_revision=1),
         stt_valid=True,
         llm_valid=True,
         tts_valid=True,
@@ -500,3 +504,30 @@ async def test_production_router_consumes_service_directly():
             app.dependency_overrides[get_db] = original_get_db
         else:
             app.dependency_overrides.pop(get_db, None)
+
+
+def test_failed_credential_encryption_preserves_all_fields_and_revision():
+    row = DummyUserSettings(
+        llm_provider=LLMProvider.siliconflow, encrypted_llm_key="retained"
+    )
+    row.voice_revision = 5
+    before = vars(row).copy()
+    update = UserSettingsUpdate(
+        is_custom_mode=True,
+        voice_preset="custom",
+        voice_revision=5,
+        theme="dark",
+        stt_provider="deepgram",
+        stt_key="stt-new",
+        llm_provider="openrouter",
+        llm_key="llm-new",
+    )
+    encrypt = MagicMock(
+        side_effect=[
+            EncryptedCredential("first-cipher", "v2"),
+            ValueError("unavailable"),
+        ]
+    )
+    with pytest.raises(ValueError, match="unavailable"):
+        apply_settings_update(row, update, True, True, False, encrypt_fn=encrypt)
+    assert vars(row) == before

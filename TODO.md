@@ -23,6 +23,19 @@
 
 小功能表中“全量矩阵”沿用 [PR203 候选期历史记录](docs/archive/2026-12-02-status-snapshot.md)，各项数字和环境绑定原提交。近期回归另列于下方。
 
+## 2026-12-12 评审整改与单平台通话
+
+本节只记录任务分支 `codex/echotalk-goal-20261212` 相对 `f1058f7` 的增量。尚未合入主线或部署。旧版主线清单保留下方历史口径。
+
+| 范围          | 代码与自动化依据                                                                                                                                                                                                                                                                                          | 真实验收和交付边界                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| BYOK 与 VOICE | [方案选择和迁移](docs/VOICE_PRESETS_AND_PRACTICE.md)。硅基流动中国站、OpenRouter 单密钥，保留高级组合和托管。切换、旧草稿、并发版本、失败回滚见 [设置 E2E](apps/vite-app/e2e/platform-settings.spec.ts)、[PG 并发](backend/tests/test_voice_settings_pg.py)、[音频](backend/tests/test_platform_audio.py) | 真实账号、英语识别、打断、延迟、费用及长发言恢复待验。先测硅基流动，再按停顿表现决定是否试百炼实时。 |
+| DASH 与 WEEK  | [首页回归](apps/vite-app/e2e/goal-dashboard-flow.spec.ts)覆盖启动及恢复与设置互斥、取消、结束后日周汇总和活动列表一致、快速离开返回                                                                                                                                                                       | 真机权限弹窗、后台恢复及跨时区实机待验。                                                             |
+| ANAL 与 BKT   | [原句定位](backend/services/grammar_evidence.py)、[复练与纠错](backend/tests/test_sgec_pipeline.py)。语法按真实纠错与用对目标的会话数分别展示，支持从练习手记开始[专项复练](apps/vite-app/e2e/targeted-practice.spec.ts)                                                                                  | 真实 SGEC 仍默认关闭。补双人盲标和独立迁移表达评估，保留历史 BKT 和重放。                            |
+| GOAL 和后台   | [技能检查与写账](backend/tests/test_learning_event_skill_guard.py)、[公平领取](backend/workers/analysis_worker.py)、[酒店与专项判定](backend/services/goal_rules.py)，新库播种及语音上游见[启动契约](docs/COMPOSE_STARTUP_CONTRACT.md)                                                                    | 先盘点存量缺项和受影响批次，排空旧版任务，核对 Web、API 和 Agent 生效配置。未改写历史数据。          |
+
+本地合成回归通过。Vitest 1,535 项、Playwright 370 项（Chromium 和 WebKit 各 185 项，零重试）、pytest 2,530 项（覆盖率 83.87%）。另有 4 项周报浏览器到本机 FastAPI 和独立 PostgreSQL 的集成用例通过。迁移、降级、再次升级和重复播种已用合成库核验。真实通话、原生设备和生产操作仍待单独验收。
+
 ## 主线交付与验收
 
 2026-12-02 按主线 `4268bf4` 核对。Web 已可从推荐课程或 DocTalk 进入练习、查看转录与会后报告。下一步优先验高中档在手机上是否看得懂、说得出。生产部署、签名分发和真人教学质量均待单独验收。[此次主线 CI](https://github.com/sunpcm/EchoTalk/actions/runs/46858081913) · [最新主线](https://github.com/sunpcm/EchoTalk/tree/main) · [开放 PR](https://github.com/sunpcm/EchoTalk/pulls)

@@ -41,6 +41,44 @@ describe("useSettingsForm hydration", () => {
     vi.restoreAllMocks();
   });
 
+  const fresh = makeSettings({
+    voice_preset: "custom",
+    voice_revision: 0,
+    subscription_tier: "free",
+    stt_provider: null,
+    llm_provider: null,
+    llm_model: null,
+    tts_provider: null,
+  });
+  it.each([
+    [{}, "siliconflow"],
+    [{ voice_revision: undefined }, "custom"],
+    [{ voice_revision: 1 }, "custom"],
+    [{ subscription_tier: "pro" }, "custom"],
+    [{ is_custom_mode: false }, "custom"],
+    [{ voice_preset: "openrouter" }, "openrouter"],
+    [{ llm_model: "preserved/model" }, "custom"],
+    [{ stt_provider: "deepgram" }, "custom"],
+    [{ llm_provider: "openrouter" }, "custom"],
+    [{ tts_provider: "cartesia" }, "custom"],
+    [{ has_llm_key: true }, "custom"],
+    [{ has_platform_key: true }, "custom"],
+    [{ has_tts_key: true }, "custom"],
+    [{ has_stt_key: true }, "custom"],
+  ] as const)("only preselects SiliconFlow for an untouched free account %o", (patch, preset) => {
+    const updateSettings = vi.fn();
+    const { result } = renderHook(() =>
+      useSettingsForm({
+        open: true,
+        settings: { ...fresh, ...patch },
+        settingsHydrationRevision: 1,
+        updateSettings,
+      }),
+    );
+    expect(result.current.draft.voicePreset).toBe(preset);
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
   it("uses current defaults before settings arrive and falls back from null or empty references", () => {
     const updateSettings = vi.fn(async () => ({ success: true }));
     const initialProps: SettingsProps = { settings: null };
@@ -50,6 +88,9 @@ describe("useSettingsForm hydration", () => {
     );
 
     expect(result.current.draft).toEqual({
+      voicePreset: "custom",
+      voiceRevision: 0,
+      platformKey: "",
       isCustomMode: false,
       sttProvider: "deepgram",
       llmProvider: "siliconflow",
@@ -93,6 +134,9 @@ describe("useSettingsForm hydration", () => {
     });
 
     expect(result.current.draft).toEqual({
+      voicePreset: "custom",
+      voiceRevision: 0,
+      platformKey: "",
       isCustomMode: false,
       sttProvider: "deepgram",
       llmProvider: "siliconflow",
@@ -104,7 +148,7 @@ describe("useSettingsForm hydration", () => {
     });
   });
 
-  it("preserves valid values and drafts for the same reference or open changes, then rehydrates a new object", () => {
+  it("drops all drafts on close, even if the same settings object is used on reopen", () => {
     const updateSettings = vi.fn(async () => ({ success: true }));
     const backendSettings = makeSettings({
       stt_provider: "deepgram",
@@ -138,30 +182,18 @@ describe("useSettingsForm hydration", () => {
     });
 
     rerender({ open: false, settings: backendSettings });
+    expect(result.current.draft).toMatchObject({
+      sttKey: "",
+      llmKey: "",
+      ttsKey: "",
+      platformKey: "",
+    });
     rerender({ open: true, settings: backendSettings });
 
     expect(result.current.draft).toEqual({
-      isCustomMode: true,
-      sttProvider: "draft-stt",
-      llmProvider: "siliconflow",
-      llmModel: "draft/model",
-      ttsProvider: "draft-tts",
-      sttKey: "draft-stt-key",
-      llmKey: "draft-llm-key",
-      ttsKey: "draft-tts-key",
-    });
-
-    rerender({
-      open: true,
-      settings: makeSettings({
-        stt_provider: "deepgram",
-        llm_provider: "openrouter",
-        llm_model: "  custom/user-model:v2  ",
-        tts_provider: "cartesia",
-      }),
-    });
-
-    expect(result.current.draft).toEqual({
+      voicePreset: "custom",
+      voiceRevision: 0,
+      platformKey: "",
       isCustomMode: true,
       sttProvider: "deepgram",
       llmProvider: "openrouter",

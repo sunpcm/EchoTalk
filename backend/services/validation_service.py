@@ -55,18 +55,14 @@ class ProviderValidationService:
         *,
         url: str,
         headers: dict[str, str],
-        allow_redirects: bool | None = None,
     ) -> ProviderValidationResult:
         if not api_key:
             return ProviderValidationResult(False, "missing_key")
         timeout = aiohttp.ClientTimeout(total=cls.REQUEST_TIMEOUT_SECONDS)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                request_options: dict[str, bool] = {}
-                if allow_redirects is not None:
-                    request_options["allow_redirects"] = allow_redirects
                 async with session.get(
-                    url, headers=headers, **request_options
+                    url, headers=headers, allow_redirects=False
                 ) as response:
                     if response.status == 200:
                         return ProviderValidationResult(True, "verified")
@@ -113,7 +109,6 @@ class ProviderValidationService:
             api_key,
             url=meta.validation_url,
             headers={"Authorization": f"Bearer {api_key}"},
-            allow_redirects=False if provider == "siliconflow" else None,
         )
 
     @classmethod
@@ -139,7 +134,7 @@ class ProviderValidationService:
     ) -> dict[str, ProviderValidationResult]:
         """有界并行验证入口。
 
-        输入按 STT、LLM、TTS 确定顺序组织，仅包含确实需要拨测的 role。
+        输入为单个平台账号或按 STT、LLM、TTS 确定顺序组织，仅包含确实需要拨测的 role。
         输出按输入顺序稳定映射为 dict[role, ProviderValidationResult]。
         统一总预算固定为 TOTAL_TIMEOUT_SECONDS (10.0s)。
         """
@@ -153,7 +148,7 @@ class ProviderValidationService:
         ) -> tuple[str, ProviderValidationResult]:
             if role == "stt":
                 res = await cls.validate_stt_key(provider, key)
-            elif role == "llm":
+            elif role in ("llm", "platform"):
                 res = await cls.validate_llm_key(provider, key)
             elif role == "tts":
                 res = await cls.validate_tts_key(provider, key)
