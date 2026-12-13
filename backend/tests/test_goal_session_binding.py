@@ -478,7 +478,26 @@ def _patch_catalog_sources(
 
 
 def test_catalog_publishes_six_goals_and_preserves_legacy_metadata() -> None:
-    raw_materials = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    raw_materials = [
+        item for item in catalog if not item["id"].startswith("mat_practice_")
+    ]
+    expected_practice = {
+        f"mat_practice_{skill}{suffix}"
+        for skill in (
+            "verb_tense_past",
+            "verb_tense_present",
+            "article_usage",
+            "subject_verb_agreement",
+            "preposition",
+        )
+        for suffix in ("", "_b2")
+    }
+    assert len(raw_materials) == 10
+    assert len(catalog) == 20
+    assert {
+        item["id"] for item in catalog if item["id"].startswith("mat_practice_")
+    } == expected_practice
     assert [material["id"] for material in raw_materials] == EXPECTED_MATERIAL_IDS
     legacy_projection = [
         {key: material[key] for key in LEGACY_FIELDS} for material in raw_materials

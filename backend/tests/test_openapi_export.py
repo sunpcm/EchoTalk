@@ -110,6 +110,21 @@ def test_real_app_export_is_deterministic_and_registers_contracts(
     schema = json.loads(first.read_text(encoding="utf-8"))
     assert schema["openapi"].startswith("3.1.")
     assert "/api/call-capabilities" in schema["paths"]
+    for route, required in (
+        ("/api/sessions", False),
+        ("/api/sessions/{session_id}/cancel-start", True),
+    ):
+        operation = schema["paths"][route]["post"]
+        (key,) = [
+            parameter
+            for parameter in operation["parameters"]
+            if parameter["in"] == "header" and parameter["name"] == "Idempotency-Key"
+        ]
+        assert key["required"] is required
+        if required:
+            assert key["schema"]["type"] == "string"
+            assert key["schema"]["format"] == "uuid"
+            assert {"400", "404", "409"} <= operation["responses"].keys()
     for component in (
         "DailyProgressResponse",
         "SessionListItem",

@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import CurrentUser
 from database import get_db
 from dependencies import get_current_user
-from models.session import Session, SessionStatus, Transcript, TranscriptRole
+from models.session import Transcript, TranscriptRole
 from schemas.conversation import ChatRequest, ChatResponse
 from services.llm_service import SYSTEM_PROMPT, chat_completion
+from services.session_admission import get_active_session_or_raise
 
 router = APIRouter()
 
@@ -23,53 +24,25 @@ async def send_message(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    发送消息并获取 AI 回复。
-
-    流程：保存用户消息 → 加载历史 → 调用 LLM → 保存 AI 回复 → 返回。
-    """
+    """读取历史后生成回复，确认会话仍可写再原子保存本轮对话。"""
+    session_id = body.session_id
     user_id = current_user.id
-
-    # 1. 校验 session 存在、属于当前用户、且状态为 active
-    stmt = select(Session).where(
-        Session.id == body.session_id,
-        Session.user_id == user_id,
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-
-    if session is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    if session.status != SessionStatus.active:
-        raise HTTPException(status_code=400, detail="会话已结束，无法发送消息")
-
-    # 2. 保存用户消息到 transcripts
+    ended_detail = "会话已结束，无法发送消息"
+    await get_active_session_or_raise(db, session_id, user_id, ended_detail)
     now_ms = int(time.time() * 1000)
-
-    user_transcript = Transcript(
-        session_id=body.session_id,
-        role=TranscriptRole.user,
-        content=body.message,
-        timestamp_ms=now_ms,
+    history = await db.execute(
+        select(Transcript.role, Transcript.content)
+        .where(Transcript.session_id == session_id)
+        .order_by(Transcript.timestamp_ms, Transcript.id)
     )
-    db.add(user_transcript)
-    await db.flush()
-
-    # 3. 加载该 session 的全部历史消息（含刚插入的用户消息）
-    history_stmt = (
-        select(Transcript)
-        .where(Transcript.session_id == body.session_id)
-        .order_by(Transcript.timestamp_ms)
-    )
-    history_result = await db.execute(history_stmt)
-    transcripts = history_result.scalars().all()
-
-    # 4. 构建 LLM messages 数组
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    for t in transcripts:
-        messages.append({"role": t.role.value, "content": t.content})
+    messages.extend(
+        {"role": role.value, "content": content} for role, content in history
+    )
+    messages.append({"role": "user", "content": body.message})
 
-    # 5. 调用 LLM 获取回复
+    # 此时未写转录。释放读事务和连接，慢调用期间允许取消、结束或删除。
+    await db.commit()
     try:
         reply_text = await chat_completion(messages)
     except APIError:
@@ -78,22 +51,31 @@ async def send_message(
             detail="LLM 服务调用失败: 请稍后重试",
         ) from None
 
-    # 6. 保存 AI 回复到 transcripts
-    reply_ms = int(time.time() * 1000)
-
+    # 与取消、结束共用 Session 行锁。等锁后重读所有权和状态，丢弃迟到回复。
+    session = await get_active_session_or_raise(
+        db, session_id, user_id, ended_detail, for_update=True
+    )
+    session.startup_pending = False
+    db.add(
+        Transcript(
+            session_id=session_id,
+            role=TranscriptRole.user,
+            content=body.message,
+            timestamp_ms=now_ms,
+        )
+    )
     assistant_transcript = Transcript(
-        session_id=body.session_id,
+        session_id=session_id,
         role=TranscriptRole.assistant,
         content=reply_text,
-        timestamp_ms=reply_ms,
+        timestamp_ms=int(time.time() * 1000),
     )
     db.add(assistant_transcript)
     await db.flush()
-    await db.refresh(assistant_transcript)
-
-    # 7. 返回响应（audio_base64 暂为 null，TTS 留到 WebRTC 阶段集成）
-    return ChatResponse(
+    response = ChatResponse(
         reply=reply_text,
         transcript_id=assistant_transcript.id,
         audio_base64=None,
     )
+    await db.commit()
+    return response

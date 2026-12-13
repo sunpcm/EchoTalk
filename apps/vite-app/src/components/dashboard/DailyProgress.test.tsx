@@ -64,7 +64,7 @@ describe("DailyProgress component", () => {
         expect(progressbar).toHaveAttribute("aria-valuemin", "0");
         expect(progressbar).toHaveAttribute("aria-valuemax", "20");
         expect(progressbar).toHaveAttribute("aria-valuetext", `${turns} / 20`);
-        expect(progressbar).toHaveAttribute("aria-label", "对话轮次目标");
+        expect(progressbar).toHaveAttribute("aria-label", "对话目标（双方转录条数合计）");
         expect(progressbar.firstElementChild).toHaveStyle({
           width: `${Math.min(turns / 20, 1) * 100}%`,
         });

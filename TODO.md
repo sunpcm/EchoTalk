@@ -23,6 +23,43 @@
 
 小功能表中“全量矩阵”沿用 [PR203 候选期历史记录](docs/archive/2026-12-02-status-snapshot.md)，各项数字和环境绑定原提交。近期回归另列于下方。
 
+## 2026-12-13 本地集成与下一步
+
+本地 `main` 已包含两轮评审通过的提交 `340b324` 和 `a4980b9`。下面的复验针对代码提交 `a4980b9`。推送由用户执行，推送后核对远端 CI。实际发布另行确认。
+
+1. **推送与 CI**　推送后核对 GitHub `main` 指向本地版本，确认前端、后端和原生 CI 的结果。先处理失败项，再进入发布验收。
+2. **真实语音与学习效果**　在获准的隔离环境先测试硅基流动中国站的合成英语短句，核对转写是否保留学习者的语病。真实通话验收随后覆盖首次回复、停顿、打断、五轮完成率、账单和会后手记。核对真实登录、LiveKit 房间与真机权限。范围和计费按单独授权执行。新增平台先等这批结果。[通话验收](docs/VOICE_PRESETS_AND_PRACTICE.md)
+3. **迁移与发布**　在获准的目标环境验证备份恢复。按启动契约暂停新通话、配置写入和签发，排空旧任务，再依次执行 `voice_presets_v1`、`session_startup_pending`，统一切换 API、Agent、Worker 与客户端。上线检查密钥归属、签发与取消互斥、结束后的日周记录及回退行为。[发布顺序与回退](docs/COMPOSE_STARTUP_CONTRACT.md#目标判定器-v3-发布与回滚)
+4. **首屏性能**　按需加载通话模块的内存实验使初始 JS gzip 从 298 KB 降到 145 KB。先测冷启动、首次通话延迟和弱网加载失败恢复，再决定是否启用及何时预取。
+
+12 月 5 日的字幕滚动和语音提示改动仍可单独验收。先以新的 `main` 重验，尤其关注移动端字幕与提示交互。
+
+## 2026-12-12 学习闭环与架构精简
+
+**代码**　第二轮 `a4980b9` 基于首轮 `340b324`，两笔均已合入本地 `main`。
+
+- **开始练习**　首次发出创建起五分钟内可同键重试，连续重试不续期。等待登录令牌后在实际发送前再次核对期限。明确新练使用新键。结束在途保护和活动记录刷新覆盖弱网重放。仅能确定尚未签发且无占用的新会话允许取消。已签发后丢包仍需核对活动记录。详见[会话契约](docs/CROSS_PLATFORM_ARCHITECTURE.md#81-cp-02-创建请求幂等)。
+- **练习闭环**　新账号可自选五项技能的十门课，推荐加载中、为空或失败时仍可选课。日、周完成记录可只读回看手记，真实错项可发起复练，练对后可继续下一练。按双方转录条数展示日目标，演示发音和无法判断的目标明确标注。详见[通话与复练](docs/VOICE_PRESETS_AND_PRACTICE.md)。
+- **通话反馈**　长句超限时提示分句重说。宽屏、窄屏均由用户开启回答提示，限制同轮生成和传输重试。设置失败区分认证、限流、超时、网络与服务故障。
+- **精简**　共用启动生命周期、后端会话事务和课程数据，移除设置路由旧委托、知识直写入口、无用依赖及同一 CI 任务内重复的类型检查。保留租约、凭据归属、历史重放和技能双重校验。设置校验仍可能阻塞同账号的主题写入。
+
+**自动化**　12 月 13 日本地合入后，按同一代码提交重新验证。Vitest 85 个文件共 1,650 项，Playwright Chromium 和 WebKit 各 192 项，单 worker 零重试。pytest 2,566 项，覆盖率 84.59%。本机 HTTP 与 PostgreSQL 周报 4 项。两段迁移的升级、逐级回退、再次升级及重复播种通过。格式、生成物、类型、lint 和构建通过。仍有 ESLint 131 条警告、pytest 3 条警告和入口包体积提醒。
+
+**真实验收与交付**　已合入本地 `main`。出具复验记录时仍待用户推送。真实供应商、计费、LiveKit、真机和部署待验，见本页上方待办。
+
+## 2026-12-12 评审整改与单平台通话
+
+本节记录首轮提交 `340b324` 相对 `f1058f7` 的增量及当时的验收结果。两轮集成与最新复验见上方。
+
+| 范围          | 代码与自动化依据                                                                                                                                                                                                                                                                                          | 真实验收和交付边界                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| BYOK 与 VOICE | [方案选择和迁移](docs/VOICE_PRESETS_AND_PRACTICE.md)。硅基流动中国站、OpenRouter 单密钥，保留高级组合和托管。切换、旧草稿、并发版本、失败回滚见 [设置 E2E](apps/vite-app/e2e/platform-settings.spec.ts)、[PG 并发](backend/tests/test_voice_settings_pg.py)、[音频](backend/tests/test_platform_audio.py) | 真实账号、英语识别、打断、延迟、费用及长发言恢复待验。先测硅基流动，再按停顿表现决定是否试百炼实时。 |
+| DASH 与 WEEK  | [首页回归](apps/vite-app/e2e/goal-dashboard-flow.spec.ts)覆盖启动及恢复与设置互斥、取消、结束后日周汇总和活动列表一致、快速离开返回                                                                                                                                                                       | 真机权限弹窗、后台恢复及跨时区实机待验。                                                             |
+| ANAL 与 BKT   | [原句定位](backend/services/grammar_evidence.py)、[复练与纠错](backend/tests/test_sgec_pipeline.py)。语法按真实纠错与用对目标的会话数分别展示，支持从练习手记开始[专项复练](apps/vite-app/e2e/targeted-practice.spec.ts)                                                                                  | 真实 SGEC 仍默认关闭。补双人盲标和独立迁移表达评估，保留历史 BKT 和重放。                            |
+| GOAL 和后台   | [技能检查与写账](backend/tests/test_learning_event_skill_guard.py)、[公平领取](backend/workers/analysis_worker.py)、[酒店与专项判定](backend/services/goal_rules.py)，新库播种及语音上游见[启动契约](docs/COMPOSE_STARTUP_CONTRACT.md)                                                                    | 先盘点存量缺项和受影响批次，排空旧版任务，核对 Web、API 和 Agent 生效配置。未改写历史数据。          |
+
+本地合成回归通过。Vitest 1,535 项、Playwright 370 项（Chromium 和 WebKit 各 185 项，零重试）、pytest 2,530 项（覆盖率 83.87%）。另有 4 项周报浏览器到本机 FastAPI 和独立 PostgreSQL 的集成用例通过。迁移、降级、再次升级和重复播种已用合成库核验。真实通话、原生设备和生产操作仍待单独验收。
+
 ## 主线交付与验收
 
 2026-12-02 按主线 `4268bf4` 核对。Web 已可从推荐课程或 DocTalk 进入练习、查看转录与会后报告。下一步优先验高中档在手机上是否看得懂、说得出。生产部署、签名分发和真人教学质量均待单独验收。[此次主线 CI](https://github.com/sunpcm/EchoTalk/actions/runs/46858081913) · [最新主线](https://github.com/sunpcm/EchoTalk/tree/main) · [开放 PR](https://github.com/sunpcm/EchoTalk/pulls)
@@ -254,14 +291,14 @@ PR202 已合入主线的无 Key 预备资产（合成候选与待标模板，非
 
 2026-12-02 核对时有 21 条开放议题。下表按后续工作归并，列出每条议题的去向；GitHub 上的关闭或删除留待维护者决定。[实时开放列表](https://github.com/sunpcm/EchoTalk/issues?q=is%3Aissue+is%3Aopen)
 
-| 主议题                                                                 | 仍需回答的问题                                                                   | 相关开放简报及处理建议                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [#207](https://github.com/sunpcm/EchoTalk/issues/207) 依赖安全         | FastAPI、Vite 已修。跟进 iOS 原生补丁、重建分发，单独评估 Rollup。               | [#146](https://github.com/sunpcm/EchoTalk/issues/146)、[#200](https://github.com/sunpcm/EchoTalk/issues/200) 的重复项由 #207 承接。                                                                                                                                                                                                                                                                              |
-| [#102](https://github.com/sunpcm/EchoTalk/issues/102) 旧 ChromaDB 部署 | 默认代码和 Compose 已移除依赖；仍需核旧镜像、容器、入口及历史卷。                | 按 OPS-T2 收部署证据后再决定关闭。                                                                                                                                                                                                                                                                                                                                                                               |
-| [#123](https://github.com/sunpcm/EchoTalk/issues/123) 历史日志         | 日志脱敏和 LiveKit 升级已合入；按日志保留期核验旧部署，有暴露再按归属轮换。      | 历史处置及凭据撤销须保留证据。                                                                                                                                                                                                                                                                                                                                                                                   |
-| [#30](https://github.com/sunpcm/EchoTalk/issues/30) 语音与话轮         | 同条件测首个可听回复、停顿与插话、弱网和多轮稳定性。                             | [#116](https://github.com/sunpcm/EchoTalk/issues/116) 卡死与延迟、[#132](https://github.com/sunpcm/EchoTalk/issues/132) 迟到转录、[#198](https://github.com/sunpcm/EchoTalk/issues/198) 连续通话、[#205](https://github.com/sunpcm/EchoTalk/issues/205) SDK 转录兼容归入对测；[#127](https://github.com/sunpcm/EchoTalk/issues/127) 的选型结论已在[语音选型文档](docs/REALTIME_VOICE_SELECTION.md)留存，可归档。 |
-| [#206](https://github.com/sunpcm/EchoTalk/issues/206) 反馈可信度       | 核对语法原句、误纠漏纠与任务判定，真实发音还需音频授权和采集。                   | [#120](https://github.com/sunpcm/EchoTalk/issues/120) 来源与发音、[#135](https://github.com/sunpcm/EchoTalk/issues/135) 原句证据与置信度合并评估。                                                                                                                                                                                                                                                               |
-| [#115](https://github.com/sunpcm/EchoTalk/issues/115) 场景与下一练     | 报告中的具体错项还不能直接发起对应练习。DocTalk 的结构化追问和职场模拟仍待验证。 | [#130](https://github.com/sunpcm/EchoTalk/issues/130) 卡壳提示、[#189](https://github.com/sunpcm/EchoTalk/issues/189) 文档追问、[#204](https://github.com/sunpcm/EchoTalk/issues/204) 职场目标归入此处；抢话体验也交 #30。                                                                                                                                                                                       |
+| 主议题                                                                 | 仍需回答的问题                                                              | 相关开放简报及处理建议                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#207](https://github.com/sunpcm/EchoTalk/issues/207) 依赖安全         | FastAPI、Vite 已修。跟进 iOS 原生补丁、重建分发，单独评估 Rollup。          | [#146](https://github.com/sunpcm/EchoTalk/issues/146)、[#200](https://github.com/sunpcm/EchoTalk/issues/200) 的重复项由 #207 承接。                                                                                                                                                                                                                                                                              |
+| [#102](https://github.com/sunpcm/EchoTalk/issues/102) 旧 ChromaDB 部署 | 默认代码和 Compose 已移除依赖；仍需核旧镜像、容器、入口及历史卷。           | 按 OPS-T2 收部署证据后再决定关闭。                                                                                                                                                                                                                                                                                                                                                                               |
+| [#123](https://github.com/sunpcm/EchoTalk/issues/123) 历史日志         | 日志脱敏和 LiveKit 升级已合入；按日志保留期核验旧部署，有暴露再按归属轮换。 | 历史处置及凭据撤销须保留证据。                                                                                                                                                                                                                                                                                                                                                                                   |
+| [#30](https://github.com/sunpcm/EchoTalk/issues/30) 语音与话轮         | 同条件测首个可听回复、停顿与插话、弱网和多轮稳定性。                        | [#116](https://github.com/sunpcm/EchoTalk/issues/116) 卡死与延迟、[#132](https://github.com/sunpcm/EchoTalk/issues/132) 迟到转录、[#198](https://github.com/sunpcm/EchoTalk/issues/198) 连续通话、[#205](https://github.com/sunpcm/EchoTalk/issues/205) SDK 转录兼容归入对测；[#127](https://github.com/sunpcm/EchoTalk/issues/127) 的选型结论已在[语音选型文档](docs/REALTIME_VOICE_SELECTION.md)留存，可归档。 |
+| [#206](https://github.com/sunpcm/EchoTalk/issues/206) 反馈可信度       | 核对语法原句、误纠漏纠与任务判定，真实发音还需音频授权和采集。              | [#120](https://github.com/sunpcm/EchoTalk/issues/120) 来源与发音、[#135](https://github.com/sunpcm/EchoTalk/issues/135) 原句证据与置信度合并评估。                                                                                                                                                                                                                                                               |
+| [#115](https://github.com/sunpcm/EchoTalk/issues/115) 场景与下一练     | 12 月 12 日本地版已支持真实错项复练、自选和下一练。文档追问、职场模拟待验。 | [#130](https://github.com/sunpcm/EchoTalk/issues/130) 卡壳提示、[#189](https://github.com/sunpcm/EchoTalk/issues/189) 文档追问、[#204](https://github.com/sunpcm/EchoTalk/issues/204) 职场目标归入此处；抢话体验也交 #30。                                                                                                                                                                                       |
 
 周报 [#126](https://github.com/sunpcm/EchoTalk/issues/126)、[#156](https://github.com/sunpcm/EchoTalk/issues/156)、[#201](https://github.com/sunpcm/EchoTalk/issues/201) 可作历史资料，先确认其中独有待办均已承接。早期 Vite 议题 [#63](https://github.com/sunpcm/EchoTalk/issues/63) 已关闭，未计入上述 21 条。
 

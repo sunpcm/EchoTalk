@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -74,6 +75,7 @@ from services.scenario_prompt import (
 )
 from services.session_admission import (
     get_active_session_or_raise,
+    get_owned_session_or_raise,
     verify_session_admission,
 )
 from services.session_goal_binding import (
@@ -129,21 +131,20 @@ async def _lock_user_for_bound_session(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-async def _persist_bound_session_goal(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    session_id: uuid.UUID,
-    binding: ResolvedGoalBinding | None,
-) -> None:
-    if binding is None:
-        return
-    await bind_session_goal(
-        db,
-        user_id=user_id,
-        session_id=session_id,
-        binding=binding,
+async def _find_replay(
+    db: AsyncSession, user_id: uuid.UUID, key: uuid.UUID, fingerprint: str
+) -> Session | None:
+    stmt = (
+        select(Session)
+        .where(Session.user_id == user_id, Session.request_idempotency_key == key)
+        .execution_options(populate_existing=True)
     )
+    existing = (await db.execute(stmt)).scalar_one_or_none()
+    if existing is not None and existing.request_fingerprint != fingerprint:
+        raise HTTPException(
+            status_code=409, detail="Idempotency-Key 已被不同参数的请求使用"
+        )
+    return existing
 
 
 def _request_session_context(
@@ -205,74 +206,22 @@ async def create_session(
                 detail="文档内容超过 50,000 字符限制",
             )
 
-    # 1. 未提供 Idempotency-Key：保持原有每次新建行为
-    if parsed_key is None:
-        goal_binding = _resolve_requested_goal_binding(body)
-        session_id = uuid.uuid4()
-        ctx = _request_session_context(body, mode, goal_binding, session_id)
-        await _lock_user_for_bound_session(
-            db,
-            user_id=current_user.id,
-            binding=goal_binding,
-        )
-        session = Session(
-            id=session_id,
-            user_id=current_user.id,
-            mode=mode,
-            status=SessionStatus.active,
-            started_at=utc_now(),
-            request_idempotency_key=None,
-            request_fingerprint=None,
-        )
-        db.add(session)
-        await db.flush()
+    # 重放先于课程解析，已经下架的版本也能返回原始会话。
+    fingerprint = None
+    if parsed_key is not None:
+        fingerprint = compute_session_fingerprint(body)
+        existing = await _find_replay(db, current_user.id, parsed_key, fingerprint)
+        if existing is not None:
+            return existing
 
-        if ctx is not None:
-            db.add(ctx)
-            await db.flush()
-
-        await _persist_bound_session_goal(
-            db,
-            user_id=current_user.id,
-            session_id=session.id,
-            binding=goal_binding,
-        )
-        await db.refresh(session)
-        return session
-
-    # 2. 提供 Idempotency-Key：执行幂等逻辑
-    fingerprint = compute_session_fingerprint(body)
-
-    stmt = (
-        select(Session)
-        .where(
-            Session.user_id == current_user.id,
-            Session.request_idempotency_key == parsed_key,
-        )
-        .options(selectinload(Session.transcripts))
-    )
-    result = await db.execute(stmt)
-    existing = result.scalar_one_or_none()
-    if existing is not None:
-        if existing.request_fingerprint != fingerprint:
-            raise HTTPException(
-                status_code=409,
-                detail="Idempotency-Key 已被不同参数的请求使用",
-            )
-        return existing
-
-    goal_binding = _resolve_requested_goal_binding(body)
+    binding = _resolve_requested_goal_binding(body)
     session_id = uuid.uuid4()
-    ctx = _request_session_context(body, mode, goal_binding, session_id)
-    await _lock_user_for_bound_session(
-        db,
-        user_id=current_user.id,
-        binding=goal_binding,
-    )
+    ctx = _request_session_context(body, mode, binding, session_id)
+    await _lock_user_for_bound_session(db, user_id=current_user.id, binding=binding)
 
-    # 不存在则尝试插入（通过 Savepoint 隔离并发冲突）
+    # 只对有键请求使用保存点。目标绑定的 User 锁仍先于保存点和 Session 写入。
     try:
-        async with db.begin_nested():
+        async with db.begin_nested() if parsed_key is not None else nullcontext():
             session = Session(
                 id=session_id,
                 user_id=current_user.id,
@@ -281,34 +230,28 @@ async def create_session(
                 started_at=utc_now(),
                 request_idempotency_key=parsed_key,
                 request_fingerprint=fingerprint,
+                startup_pending=parsed_key is not None
+                and settings.CALL_LEASE_MODE == "disabled",
             )
             db.add(session)
             await db.flush()
-
             if ctx is not None:
                 db.add(ctx)
                 await db.flush()
-
-            await _persist_bound_session_goal(
-                db,
-                user_id=current_user.id,
-                session_id=session.id,
-                binding=goal_binding,
-            )
+            if binding is not None:
+                await bind_session_goal(
+                    db, user_id=current_user.id, session_id=session.id, binding=binding
+                )
     except IntegrityError as exc:
-        if not is_idempotency_unique_violation(exc):
+        if (
+            parsed_key is None
+            or fingerprint is None
+            or not is_idempotency_unique_violation(exc)
+        ):
             raise
-
-        # 并发冲突：重新查询先提交的会话
-        result = await db.execute(stmt)
-        existing = result.scalar_one_or_none()
+        existing = await _find_replay(db, current_user.id, parsed_key, fingerprint)
         if existing is None:
             raise
-        if existing.request_fingerprint != fingerprint:
-            raise HTTPException(
-                status_code=409,
-                detail="Idempotency-Key 已被不同参数的请求使用",
-            )
         return existing
 
     await db.refresh(session)
@@ -521,6 +464,72 @@ async def release_session_call_lease(
     return CallReleaseResponse(released=True, generation=gen)
 
 
+# Parse the required header ourselves to keep missing and malformed keys at 400.
+# FastAPI's automatic required-header validation would change those errors to 422.
+@router.post(
+    "/sessions/{session_id}/cancel-start",
+    response_model=SessionResponse,
+    openapi_extra={
+        "parameters": [
+            {
+                "name": "Idempotency-Key",
+                "in": "header",
+                "required": True,
+                "schema": {"type": "string", "format": "uuid"},
+            }
+        ]
+    },
+    responses={
+        400: {"description": "创建键缺失或格式错误"},
+        404: {"description": "找不到本人的会话"},
+        409: {"description": "创建键不匹配或无法确认会话尚未接通"},
+    },
+)
+async def cancel_session_start(
+    session_id: uuid.UUID,
+    idempotency_key: str | None = Header(
+        None, alias="Idempotency-Key", include_in_schema=False
+    ),
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """只取消本次创建且尚未签发令牌、未占用、无转录的会话。"""
+    key = parse_idempotency_key(idempotency_key)
+    if key is None:
+        raise HTTPException(status_code=400, detail="缺少 Idempotency-Key")
+
+    session = await get_owned_session_or_raise(
+        db, session_id, current_user.id, for_update=True
+    )
+    if session.request_idempotency_key != key:
+        raise HTTPException(status_code=409, detail="启动请求不匹配")
+    if session.status == SessionStatus.cancelled:
+        return session
+
+    # claim 在同一把 Session 锁下清除标记。这里只读租约，不反向获取 User 锁。
+    if (
+        settings.CALL_LEASE_MODE != "disabled"
+        or session.status != SessionStatus.active
+        or not session.startup_pending
+        or session.transcripts
+        or await db.scalar(
+            select(CallLease.user_id).where(
+                CallLease.user_id == current_user.id,
+                CallLease.session_id == session_id,
+                CallLease.state == CallLeaseState.held.value,
+            )
+        )
+        is not None
+    ):
+        raise HTTPException(status_code=409, detail="无法确认会话尚未接通")
+
+    session.status = SessionStatus.cancelled
+    session.startup_pending = False
+    session.ended_at = utc_now()
+    await db.commit()
+    return session
+
+
 @router.post("/sessions/{session_id}/end", response_model=SessionResponse)
 async def end_session(
     session_id: uuid.UUID,
@@ -528,34 +537,22 @@ async def end_session(
     db: AsyncSession = Depends(get_db),
 ):
     """结束会话：将状态更新为 completed 并记录结束时间。"""
-    if settings.CALL_LEASE_MODE == "livekit_cloud":
-        # 1. 锁 User (NOWAIT)
+    cloud = settings.CALL_LEASE_MODE == "livekit_cloud"
+    if cloud:
         await lock_user_for_call_lease(db, current_user.id)
 
-        # 2. 锁 Session (按 User -> Session 顺序)
-        stmt = (
-            select(Session)
-            .where(
-                Session.id == session_id,
-                Session.user_id == current_user.id,
-            )
-            .options(selectinload(Session.transcripts))
-            .with_for_update()
-        )
-        result = await db.execute(stmt)
-        session = result.scalar_one_or_none()
+    session = await get_owned_session_or_raise(
+        db, session_id, current_user.id, for_update=True
+    )
+    if session.status == SessionStatus.completed:
+        return session
+    if session.status == SessionStatus.cancelled:
+        raise HTTPException(status_code=400, detail="会话已取消，无法结束")
+    if session.status != SessionStatus.active:
+        raise HTTPException(status_code=400, detail="会话状态不支持结束操作")
 
-        if session is None:
-            raise HTTPException(status_code=404, detail="会话不存在")
-        if session.status == SessionStatus.completed:
-            # 重复 end completed 直接返回，不创建或修改 lease 记录
-            return session
-        if session.status == SessionStatus.cancelled:
-            raise HTTPException(status_code=400, detail="会话已取消，无法结束")
-        if session.status != SessionStatus.active:
-            raise HTTPException(status_code=400, detail="会话状态不支持结束操作")
-
-        # 3. 查 lease（若存在且持有本 session，先撤销 Cloud Token 再置 free）
+    if cloud:
+        # 查 lease（若存在且持有本 session，先撤销 Cloud Token 再置 free）
         lease_stmt = select(CallLease).where(CallLease.user_id == current_user.id)
         lease = (await db.execute(lease_stmt)).scalar_one_or_none()
         if (
@@ -574,44 +571,15 @@ async def end_session(
             lease.expires_at = None
             await db.flush()
 
-        session.status = SessionStatus.completed
-        session.ended_at = utc_now()
-        await create_analysis_job(session.id, db)
-        await create_goal_run(db, session_id=session.id, user_id=current_user.id)
-        await db.flush()
-        await db.commit()
-        await db.refresh(session)
-        return session
-
-    # 禁用模式保持原行为
-    stmt = (
-        select(Session)
-        .where(
-            Session.id == session_id,
-            Session.user_id == current_user.id,
-        )
-        .options(selectinload(Session.transcripts))
-        .with_for_update()
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-
-    if session is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    if session.status == SessionStatus.completed:
-        return session
-    if session.status == SessionStatus.cancelled:
-        raise HTTPException(status_code=400, detail="会话已取消，无法结束")
-    if session.status != SessionStatus.active:
-        raise HTTPException(status_code=400, detail="会话状态不支持结束操作")
-
+    session.startup_pending = False
     session.status = SessionStatus.completed
     session.ended_at = utc_now()
     await create_analysis_job(session.id, db)
     await create_goal_run(db, session_id=session.id, user_id=current_user.id)
     await db.flush()
+    if cloud:
+        await db.commit()
     await db.refresh(session)
-
     return session
 
 
@@ -904,6 +872,7 @@ async def get_session_token(
             session_id=session_id,
             user_id=user_id,
             ended_detail="会话已结束，无法生成令牌",
+            for_update=True,
         )
 
         participant_identity = str(current_user.id)
@@ -925,6 +894,10 @@ async def get_session_token(
     access_token.with_grants(grant)
 
     token = access_token.to_jwt()
+    if session.startup_pending:
+        # get_db 的退出提交可能晚于响应发送，必须先持久化再交付首个令牌。
+        session.startup_pending = False
+        await db.commit()
 
     return {"token": token, "ws_url": settings.LIVEKIT_URL}
 
@@ -938,8 +911,8 @@ async def dispatch_agent(
     db: AsyncSession = Depends(get_db),
 ):
     """前端已连接房间后调用，调度 Agent 加入。"""
-    if settings.CALL_LEASE_MODE == "livekit_cloud":
-        # 严格按 §2 统一锁序：User (NOWAIT) -> lease -> Session
+    mode = settings.CALL_LEASE_MODE
+    if mode == "livekit_cloud":
         _lease, session = await verify_call_lease_for_token_or_dispatch(
             db,
             user_id=current_user.id,
@@ -947,58 +920,32 @@ async def dispatch_agent(
             device_id_raw=device_id,
             generation_raw=generation,
         )
-
-        room_name = str(session.id)
-
-        try:
-            async with asyncio.timeout(3.0):
-                async with LiveKitAPI(
-                    url=settings.LIVEKIT_URL,
-                    api_key=settings.LIVEKIT_API_KEY,
-                    api_secret=settings.LIVEKIT_API_SECRET,
-                ) as lk_api:
-                    existing = await lk_api.agent_dispatch.list_dispatch(room_name)
-                    if not existing:
-                        await lk_api.agent_dispatch.create_dispatch(
-                            CreateAgentDispatchRequest(room=room_name, agent_name="")
-                        )
-        except Exception as exc:
-            logger.error(
-                "Agent 调度失败: mode=livekit_cloud, error_type=%s",
-                type(exc).__name__,
-            )
-            raise HTTPException(
-                status_code=502, detail="语音服务暂时不可用，请稍后重试"
-            ) from None
-
-        return {"dispatched": True}
-
-    # disabled 模式保持原行为（先查 Session，无 3 秒超时包装）
-    session = await get_active_session_or_raise(
-        db,
-        session_id=session_id,
-        user_id=current_user.id,
-        ended_detail="会话已结束",
-    )
+    else:
+        session = await get_active_session_or_raise(
+            db,
+            session_id=session_id,
+            user_id=current_user.id,
+            ended_detail="会话已结束",
+        )
 
     room_name = str(session.id)
-
     try:
-        async with LiveKitAPI(
-            url=settings.LIVEKIT_URL,
-            api_key=settings.LIVEKIT_API_KEY,
-            api_secret=settings.LIVEKIT_API_SECRET,
-        ) as lk_api:
+        timeout = asyncio.timeout(3.0) if mode == "livekit_cloud" else nullcontext()
+        async with (
+            timeout,
+            LiveKitAPI(
+                url=settings.LIVEKIT_URL,
+                api_key=settings.LIVEKIT_API_KEY,
+                api_secret=settings.LIVEKIT_API_SECRET,
+            ) as lk_api,
+        ):
             existing = await lk_api.agent_dispatch.list_dispatch(room_name)
             if not existing:
                 await lk_api.agent_dispatch.create_dispatch(
                     CreateAgentDispatchRequest(room=room_name, agent_name="")
                 )
     except Exception as exc:
-        logger.error(
-            "Agent 调度失败: mode=disabled, error_type=%s",
-            type(exc).__name__,
-        )
+        logger.error("Agent 调度失败: mode=%s, error_type=%s", mode, type(exc).__name__)
         raise HTTPException(
             status_code=502, detail="语音服务暂时不可用，请稍后重试"
         ) from None

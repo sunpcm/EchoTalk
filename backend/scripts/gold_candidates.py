@@ -56,8 +56,8 @@ GOAL_CATEGORIES = frozenset(
     }
 )
 
-# Kept in sync with services/goal_rules.SUPPORTED_GOAL_IDS and its frozen
-# evaluator version; the test suite asserts equality so drift fails loudly.
+# This corpus freezes the six pilot goals and their v2 proposals. New v3
+# practice goals require a separate corpus and human review.
 SUPPORTED_GOAL_IDS = frozenset(
     {
         "mat_biz_greet_b1:introduce_name_and_role",

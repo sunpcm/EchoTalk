@@ -1,4 +1,6 @@
 import React from "react";
+import { HistoryButton } from "@/components/review/HistoryJournals";
+import { resolveModeLabel } from "@/i18n/sessionLabels";
 import { useWeeklyProgressQuery } from "@/data/use-weekly-progress-query";
 import { zhCN } from "@/i18n/zh-CN";
 import {
@@ -171,16 +173,15 @@ export function WeeklyProgress() {
               <li
                 key={item.id.toLowerCase()}
                 data-testid={`weekly-session-${item.id}`}
-                className="border-border-soft min-w-0 rounded-lg border p-3"
+                className="border-border-soft flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
               >
-                <p>
-                  {Object.prototype.hasOwnProperty.call(zhCN.activeSessions.modes, item.mode)
-                    ? zhCN.activeSessions.modes[item.mode as keyof typeof zhCN.activeSessions.modes]
-                    : zhCN.activeSessions.unknownMode}
-                </p>
-                <time dateTime={item.started_at} className="text-text-muted text-sm">
-                  {new Date(item.started_at).toLocaleString("zh-CN")}
-                </time>
+                <div>
+                  <p>{resolveModeLabel(item.mode)}</p>
+                  <time dateTime={item.started_at} className="text-text-muted text-sm">
+                    {new Date(item.started_at).toLocaleString("zh-CN")}
+                  </time>
+                </div>
+                <HistoryButton session={item} />
               </li>
             ))}
           </ul>

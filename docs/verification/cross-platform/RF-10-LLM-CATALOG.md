@@ -1,5 +1,8 @@
 # RF-10 LLM 静态元数据单一来源验证
 
+> 下文冻结 10 月验收时的地址。当前验证地址以 [provider_catalog.py](../../../backend/provider_catalog.py) 为准。
+> 硅基流动使用模型目录，OpenRouter 使用当前 Key 信息，均禁止跟随重定向。参见[通话方案](../../VOICE_PRESETS_AND_PRACTICE.md)。
+
 > 实施日期：2026-10-26
 > 代码分支：`codex/rf10-provider-catalog`
 > 对应任务：A50 / RF-10 LLM 静态元数据单一来源（本地单轮实施，停 Review）

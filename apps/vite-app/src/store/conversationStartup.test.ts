@@ -26,6 +26,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getSessionDetail: vi.fn(),
     getSessionToken: vi.fn(),
     endSession: vi.fn(),
+    cancelSessionStart: vi.fn(),
     isValidUuid: vi.fn(
       (value: unknown): value is string =>
         typeof value === "string" &&
@@ -131,9 +132,10 @@ function startupFixture() {
     getSessionToken: vi
       .fn<StartupPorts["api"]["getSessionToken"]>()
       .mockResolvedValue({ token: "token", ws_url: "wss://test" }),
-    endSession: vi.fn<StartupPorts["api"]["endSession"]>().mockResolvedValue({
+    endSession: vi.fn(),
+    cancelSessionStart: vi.fn<StartupPorts["api"]["cancelSessionStart"]>().mockResolvedValue({
       ...session(),
-      status: "ended",
+      status: "cancelled",
     }),
   };
   const ports = {
@@ -275,7 +277,9 @@ describe("createConversationStartup direct contract", () => {
     await pending;
     expect(h.ports.api.getCallCapabilities.mock.calls).toEqual([[]]);
     expect(h.ports.api.checkHealthReady.mock.calls).toEqual([[]]);
-    expect(h.ports.api.createSession.mock.calls).toEqual([["doc_chat", doc]]);
+    expect(h.ports.api.createSession.mock.calls).toEqual([
+      ["doc_chat", doc, { idempotencyKey: expect.any(String) }],
+    ]);
     expect(h.ports.api.getSessionToken.mock.calls).toEqual([[session().id]]);
     const apiOrder = [
       h.ports.api.getCallCapabilities,
@@ -298,6 +302,7 @@ describe("createConversationStartup direct contract", () => {
       wsUrl: "wss://test",
     });
     expect(h.ports.api.endSession).not.toHaveBeenCalled();
+    expect(h.ports.api.cancelSessionStart).not.toHaveBeenCalled();
     expect(h.life.adapter.dispose).toHaveBeenCalledTimes(1);
     expect(h.unsubscribeAuth).toHaveBeenCalledTimes(1);
     expect(h.life.unsubscribe).toHaveBeenCalledTimes(1);
@@ -357,6 +362,31 @@ describe("createConversationStartup direct contract", () => {
     expect(h.life.adapter.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it("releases a synchronous subscription cancellation before the unsubscribe handle is returned", async () => {
+    const h = startupFixture();
+    h.life.adapter.subscribe.mockImplementationOnce((notify) => {
+      notify({ type: "suspend", snapshot: { visibility: "hidden", online: true } });
+      return h.life.unsubscribe;
+    });
+    await createConversationStartup(h.ports)("free_talk");
+    expect(h.ports.api.getCallCapabilities).not.toHaveBeenCalled();
+    expect(h.life.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(h.life.adapter.dispose).toHaveBeenCalledTimes(1);
+    expect(h.unsubscribeAuth).toHaveBeenCalledTimes(1);
+    expect(h.tracker()).toBeNull();
+    expect(h.state()._sessionState.phase).toBe("idle");
+  });
+
+  it("does not publish credentials after synchronous auth change during cleanup", async () => {
+    const h = startupFixture();
+    h.life.adapter.dispose.mockImplementationOnce(h.invalidateAuth);
+    await createConversationStartup(h.ports)("free_talk");
+    expect(h.ports.api.getSessionToken).toHaveBeenCalledTimes(1);
+    expect(h.ports.api.cancelSessionStart).not.toHaveBeenCalled();
+    expect(h.state()._sessionState.phase).toBe("idle");
+    expect(h.tracker()).toBeNull();
+  });
+
   it("blocks non-disabled call capabilities before health or credentials", async () => {
     const h = startupFixture();
     h.ports.api.getCallCapabilities.mockResolvedValue({
@@ -396,7 +426,14 @@ describe("createConversationStartup direct contract", () => {
         h.ports.api.getSessionToken.mockRejectedValue(new Error("private token error"));
       else h.ports.api.getSessionToken.mockResolvedValue({ token: " ", ws_url: "wss://test" });
       await createConversationStartup(h.ports)("free_talk");
-      expect(h.ports.api.endSession.mock.calls).toEqual([[session().id]]);
+      expect(h.ports.api.endSession).not.toHaveBeenCalled();
+      expect(h.ports.api.cancelSessionStart.mock.calls).toEqual([
+        [
+          session().id,
+          h.ports.api.createSession.mock.calls[0][2]?.idempotencyKey,
+          { signal: expect.any(AbortSignal) },
+        ],
+      ]);
       expect(h.state()).toMatchObject({
         _sessionState: { phase: "idle" },
         error: zhCN.conversation.startFailed,
@@ -418,6 +455,7 @@ describe("createConversationStartup direct contract", () => {
     expect(h.state()._sessionState.phase).toBe("idle");
     expect(h.ports.api.getSessionToken).not.toHaveBeenCalled();
     expect(h.ports.api.endSession).not.toHaveBeenCalled();
+    expect(h.ports.api.cancelSessionStart).not.toHaveBeenCalled();
     expect(h.life.adapter.dispose).toHaveBeenCalledTimes(1);
   });
 
@@ -480,7 +518,9 @@ describe("createConversationStartup direct contract", () => {
     oldCapabilities.resolve(disabled);
     await Promise.all([first, second]);
     expect(h.state()._sessionState.phase).toBe("credentials_ready");
-    expect(h.ports.api.createSession.mock.calls).toEqual([["scenario", undefined]]);
+    expect(h.ports.api.createSession.mock.calls).toEqual([
+      ["scenario", undefined, { idempotencyKey: expect.any(String) }],
+    ]);
     expect(h.life.adapter.dispose).toHaveBeenCalledTimes(1);
     expect(next.adapter.dispose).toHaveBeenCalledTimes(1);
   });
@@ -502,7 +542,9 @@ describe("real appStore slice wiring through original barrels", () => {
     life.setVisible();
     life.ready.resolve();
     await pending;
-    expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined);
+    expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined, {
+      idempotencyKey: expect.any(String),
+    });
     expect(useAppStore.getState()).toMatchObject({
       connectionState: "connecting",
       token: "token",

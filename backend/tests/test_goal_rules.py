@@ -1,9 +1,8 @@
 """G-EVAL RED: deterministic scenario-goal rule engine (pure, no DB/worker).
 
 The rule module is resolved at runtime so a missing implementation fails with an
-explicit pytest.fail instead of breaking collection.  This file only freezes
-observable behavior for the six official pilot goals at goal_version=1; it does
-not fix private rule internals and does not depend on any G-WIRE function.
+explicit pytest.fail instead of breaking collection.  This file freezes the pilot rules
+at goal_version=1 and checks the combined pilot and practice registry.
 """
 
 from __future__ import annotations
@@ -55,15 +54,28 @@ def _evaluate(goal_id: str, goal_version: int, utterances: Sequence[str]) -> str
     return getattr(result, "value", result)
 
 
-def test_evaluator_version_is_frozen_and_six_goals_are_supported() -> None:
+def test_evaluator_version_and_combined_goal_registry() -> None:
     api = _rules_api()
     version = api.EVALUATOR_VERSION
     assert isinstance(version, str) and version.strip()
-    assert api.SUPPORTED_GOAL_IDS == OFFICIAL_GOAL_IDS
+    expected_practice = {
+        f"mat_practice_{skill}{suffix}:use_target_form"
+        for skill in (
+            "verb_tense_past",
+            "article_usage",
+            "verb_tense_present",
+            "subject_verb_agreement",
+            "preposition",
+        )
+        for suffix in ("", "_b2")
+    }
+    assert api.SUPPORTED_GOAL_IDS == OFFICIAL_GOAL_IDS | expected_practice
+    for goal_id in expected_practice:
+        assert _evaluate(goal_id, 2, ["Yesterday I went shopping."]) == "not_assessed"
 
 
-def test_evaluator_version_uses_deterministic_goal_v2() -> None:
-    assert _rules_api().EVALUATOR_VERSION == "deterministic-goal-v2"
+def test_evaluator_version_uses_deterministic_goal_v3() -> None:
+    assert _rules_api().EVALUATOR_VERSION == "deterministic-goal-v3"
 
 
 @pytest.mark.parametrize(
@@ -456,3 +468,318 @@ def test_clause_splitting_preserves_whole_utterance_non_direct_guard(
     goal_id: str, utterances: Sequence[str]
 ) -> None:
     assert _evaluate(goal_id, 1, utterances) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("utterances", "checkin", "checkout"),
+    [
+        (
+            [
+                "I'd like to check in. I have a reservation.",
+                "I will not ask about checkout time.",
+            ],
+            "achieved",
+            "not_achieved",
+        ),
+        (
+            [
+                "I'd like to check in, but I have no booking and won't be staying long.",
+                "I refuse to ask about check-out time.",
+            ],
+            "achieved",
+            "not_achieved",
+        ),
+        (
+            [
+                "I won't ask about check out time, but I'd like to check-in. I have a booking."
+            ],
+            "achieved",
+            "not_achieved",
+        ),
+        (
+            [
+                "I'd like to check in and I have a reservation but I won't ask what time is checkout."
+            ],
+            "achieved",
+            "not_achieved",
+        ),
+        (["I refuse to check in; when is check-out?"], "not_achieved", "achieved"),
+        (
+            ["What time is checkout?", "I won't check-in this time."],
+            "not_achieved",
+            "achieved",
+        ),
+        (["I won't check out."], "unknown", "unknown"),
+        (["I won't ask for towels. What time is checkout?"], "unknown", "achieved"),
+        (["I won't ask about check-in time."], "unknown", "unknown"),
+        (
+            ["I will not ask about checkout time. When is checkout?"],
+            "unknown",
+            "unknown",
+        ),
+        (
+            ["I'd like to check in. I have a reservation.", "I refuse to check in."],
+            "unknown",
+            "unknown",
+        ),
+        (
+            [
+                "I'd like to check in. I have a reservation.",
+                "My teacher said: I refuse to check in; I won't ask about checkout time.",
+            ],
+            "achieved",
+            "unknown",
+        ),
+        (['"I refuse to check in. What time is checkout?"'], "unknown", "unknown"),
+        (
+            [
+                "If I had a reservation, I'd like to check in; I won't ask about checkout time."
+            ],
+            "unknown",
+            "unknown",
+        ),
+    ],
+)
+def test_hotel_refusal_is_bound_to_the_action_in_its_clause(
+    utterances, checkin, checkout
+):
+    hotel = "mat_hotel_checkin_b1:"
+    assert (
+        _evaluate(hotel + "express_checkin_reservation_status", 1, utterances)
+        == checkin
+    )
+    assert _evaluate(hotel + "ask_checkout_time", 1, utterances) == checkout
+
+
+@pytest.mark.parametrize(
+    ("goal", "positive", "refusal"),
+    [
+        (
+            "express_checkin_reservation_status",
+            "I'd like to check in. I have a reservation.",
+            "I don't want you to check me in.",
+        ),
+        (
+            "express_checkin_reservation_status",
+            "I want you to check me in. I have a booking.",
+            "I don't want you to check me in.",
+        ),
+        (
+            "express_checkin_reservation_status",
+            "Please check me in. I have a booking.",
+            "I don’t want the receptionist to check me in.",
+        ),
+        (
+            "ask_checkout_time",
+            "What is the checkout time?",
+            "I refuse to ask what is the checkout time.",
+        ),
+        (
+            "ask_checkout_time",
+            "When should I check out?",
+            "I won't ask you when should I check out.",
+        ),
+        (
+            "ask_checkout_time",
+            "What time is check-out?",
+            "I refuse to ask what time is check-out.",
+        ),
+    ],
+)
+def test_hotel_direct_refusal_and_change_of_mind(goal, positive, refusal):
+    goal_id = "mat_hotel_checkin_b1:" + goal
+    assert _evaluate(goal_id, 1, [positive]) == "achieved"
+    assert _evaluate(goal_id, 1, [refusal]) == "not_achieved"
+    assert _evaluate(goal_id, 1, [positive, refusal]) == "unknown"
+    assert _evaluate(goal_id, 1, [positive + " But " + refusal]) == "unknown"
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("'", "'"), ("‘", "’")])
+@pytest.mark.parametrize(
+    ("goal", "verb", "direct"),
+    [
+        (
+            "express_checkin_reservation_status",
+            "say",
+            "I'd like to check in. I have a reservation.",
+        ),
+        ("ask_checkout_time", "ask", "What time is checkout?"),
+    ],
+)
+def test_hotel_denied_inline_quote_is_not_direct_evidence(
+    goal, verb, direct, opening, closing
+):
+    goal_id = "mat_hotel_checkin_b1:" + goal
+    quoted = f"I didn't {verb}, {opening}{direct}{closing}"
+    assert _evaluate(goal_id, 1, [quoted]) == "unknown"
+    assert (
+        _evaluate(goal_id, 1, [f"I didn't {verb}, {opening} {direct} {closing}"])
+        == "unknown"
+    )
+    assert _evaluate(goal_id, 1, [direct]) == "achieved"
+    assert _evaluate(goal_id, 1, [direct.replace("'", "’")]) == "achieved"
+    assert _evaluate(goal_id, 1, [quoted, direct]) == "achieved"
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "I won't ask when checkout is.",
+        "I don't want to ask what time checkout is.",
+        "I refuse to ask what time I should check out.",
+        "I would rather not ask you when I should check out.",
+        "I will not ask the receptionist what the check-out time is.",
+    ],
+)
+def test_indirect_checkout_refusal_and_conflicting_evidence(refusal):
+    hotel = "mat_hotel_checkin_b1:"
+    checkout = hotel + "ask_checkout_time"
+    checkin = hotel + "express_checkin_reservation_status"
+    direct = "When is checkout?"
+    assert _evaluate(checkout, 1, [refusal]) == "not_achieved"
+    for first, second in [(direct, refusal), (refusal, direct)]:
+        assert _evaluate(checkout, 1, [first, second]) == "unknown"
+        assert _evaluate(checkout, 1, [f"{first} But {second}"]) == "unknown"
+        assert (
+            _evaluate(checkout, 1, [first.rstrip(".?") + " but " + second]) == "unknown"
+        )
+    assert _evaluate(checkin, 1, [refusal]) == "unknown"
+    assert (
+        _evaluate(checkin, 1, ["I'd like to check in. I have a booking.", refusal])
+        == "achieved"
+    )
+    assert _evaluate(checkout, 1, [f"My teacher said, '{refusal}'"]) == "unknown"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "I know when checkout is.",
+        "I wonder what time I should check out.",
+        "I won't ask when check-in is.",
+        "I won't ask what time breakfast is.",
+        "I won't ask when checkout is available.",
+        "I won't tell you when checkout is.",
+    ],
+)
+def test_indirect_mentions_do_not_count_as_questions_or_refusals(other):
+    checkout = "mat_hotel_checkin_b1:ask_checkout_time"
+    assert _evaluate(checkout, 1, [other]) == "unknown"
+    assert _evaluate(checkout, 1, ["When is checkout?", other]) == "achieved"
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "I didn't ask",
+        "I did not say",
+        "I don’t mention",
+        "I do not tell you",
+        "She doesn't order",
+        "He does not request",
+        "I didn't state",
+        "I didn't introduce",
+        "I didn't give",
+        "I didn't offer",
+        "I am not asking",
+        "I'm not saying",
+        "I'm not mentioning",
+        "I'm not telling the receptionist",
+        "I'm not ordering",
+        "I am not requesting",
+        "I'm not stating",
+        "I'm not introducing",
+    ],
+)
+@pytest.mark.parametrize("pause", [", ", ", by the way, "])
+def test_hotel_negated_mention_keeps_its_object_across_a_pause(lead, pause):
+    hotel = "mat_hotel_checkin_b1:"
+    checkout = hotel + "ask_checkout_time"
+    checkin = hotel + "express_checkin_reservation_status"
+    denied = lead + pause
+    assert _evaluate(checkout, 1, [denied + "what time is checkout?"]) == "unknown"
+    assert (
+        _evaluate(checkin, 1, [denied + "I'd like to check in. I have a reservation."])
+        == "unknown"
+    )
+    assert (
+        _evaluate(checkin, 1, ["Please check me in. " + denied + "I have a booking."])
+        == "unknown"
+    )
+
+
+@pytest.mark.parametrize(
+    ("goal", "lead", "direct", "refusal"),
+    [
+        (
+            "ask_checkout_time",
+            "I didn't ask",
+            "What time is checkout?",
+            "I won't ask about checkout time.",
+        ),
+        (
+            "express_checkin_reservation_status",
+            "I didn't say",
+            "I'd like to check in. I have a reservation.",
+            "I refuse to check in.",
+        ),
+    ],
+)
+def test_hotel_denied_speech_is_local_to_its_object(goal, lead, direct, refusal):
+    goal_id = "mat_hotel_checkin_b1:" + goal
+    for opening, closing in [("", ""), ("'", "'"), ("‘", "’"), ('"', '"'), ("“", "”")]:
+        denied = f"{lead}, by the way, {opening}{direct}{closing}"
+        assert _evaluate(goal_id, 1, [denied]) == "unknown"
+        assert _evaluate(goal_id, 1, [denied, direct]) == "achieved"
+        assert _evaluate(goal_id, 1, [f"{denied} But now, {direct}"]) == "achieved"
+    assert _evaluate(goal_id, 1, [f"{lead} {direct}"]) == "unknown"
+    assert _evaluate(goal_id, 1, [f"{lead}, {direct}"]) == "unknown"
+    assert _evaluate(goal_id, 1, [direct, f"{lead}, {direct}"]) == "achieved"
+    assert _evaluate(goal_id, 1, [f"{lead}, {refusal}"]) == "unknown"
+    assert _evaluate(goal_id, 1, [f"{lead}, {refusal}", direct]) == "achieved"
+    assert _evaluate(goal_id, 1, [f"{lead}, but {direct}"]) == "achieved"
+    assert _evaluate(goal_id, 1, [f"{lead} anything, {direct}"]) == "achieved"
+    assert _evaluate(goal_id, 1, [f"{lead}, {direct}", direct, refusal]) == "unknown"
+    assert _evaluate(goal_id, 1, [f"{refusal} But {direct}"]) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("utterance", "checkin", "checkout"),
+    [
+        (
+            "I didn't ask, when is checkout? I'd like to check in. I have a booking.",
+            "achieved",
+            "unknown",
+        ),
+        (
+            "I didn't say, I'd like to check in, but what time is checkout?",
+            "unknown",
+            "achieved",
+        ),
+        (
+            "I won't ask about checkout time, I'd like to check in, I have a booking.",
+            "achieved",
+            "not_achieved",
+        ),
+        ("I refuse to check in, what time is checkout?", "not_achieved", "achieved"),
+        (
+            "I didn't ask, when is checkout, but when should I check out?",
+            "unknown",
+            "achieved",
+        ),
+        (
+            "I didn't say, I have no booking, I have a reservation. Please check me in.",
+            "achieved",
+            "unknown",
+        ),
+    ],
+)
+def test_hotel_negation_does_not_cross_independent_clauses(
+    utterance, checkin, checkout
+):
+    hotel = "mat_hotel_checkin_b1:"
+    assert (
+        _evaluate(hotel + "express_checkin_reservation_status", 1, [utterance])
+        == checkin
+    )
+    assert _evaluate(hotel + "ask_checkout_time", 1, [utterance]) == checkout

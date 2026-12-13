@@ -8,6 +8,7 @@ import os
 import sys
 from typing import Sequence
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -43,6 +44,13 @@ def validate_and_format_postgres_url(raw_url: str) -> str:
     return url_obj.render_as_string(hide_password=False)
 
 
+async def missing_skill_ids(session: AsyncSession) -> frozenset[str]:
+    """Compare identities, never row counts or mutable descriptions."""
+    expected = frozenset(skill["id"] for skill in SEED_SKILLS)
+    present = await session.scalars(select(Skill.id).where(Skill.id.in_(expected)))
+    return expected.difference(present)
+
+
 async def seed_skills(session: AsyncSession) -> int:
     """在给定 AsyncSession 中原子写入参考技能。
 
@@ -61,6 +69,8 @@ async def seed_skills(session: AsyncSession) -> int:
     )
     result = await session.execute(stmt)
     inserted = len(result.scalars().all())
+    if await missing_skill_ids(session):
+        raise RuntimeError("播种后内置技能不完整")
     return inserted
 
 

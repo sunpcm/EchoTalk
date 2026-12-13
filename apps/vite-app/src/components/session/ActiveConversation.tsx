@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BarVisualizer,
   useConnectionState,
@@ -9,8 +9,11 @@ import {
 } from "@livekit/components-react";
 import { ConnectionState } from "livekit-client";
 import { AnswerRecommendations } from "./AnswerRecommendations";
+import { SpeechLimitNotice } from "./SpeechLimitNotice";
+import { voiceZh } from "@/i18n/voice-zh";
 import { ChatSubtitles } from "./ChatSubtitles";
 import { zhCN } from "@/i18n/zh-CN";
+import { getScenarioLabels, resolveModeLabel } from "@/i18n/sessionLabels";
 import { arePrincipalsEqual, getAuthRevision, getAuthSnapshot } from "@/lib/auth";
 import type { AuthPrincipal } from "@/lib/auth";
 import { logDiagnostic } from "@/lib/diagnostics";
@@ -22,17 +25,6 @@ import { stopRoomLocalTracks } from "./roomAudio";
 import "./SessionPracticeJournal.css";
 
 const tConv = zhCN.conversation;
-
-// 与 Tailwind 的 lg: 1024px 同步，CSS 隐藏的推荐面板不发起 RPC。
-const recommendationsMediaQuery = "(min-width: 1024px)";
-function subscribeRecommendationsViewport(notify: () => void) {
-  const query = window.matchMedia?.(recommendationsMediaQuery);
-  query?.addEventListener("change", notify);
-  return () => query?.removeEventListener("change", notify);
-}
-function isWideRecommendationsViewport() {
-  return window.matchMedia?.(recommendationsMediaQuery).matches ?? false;
-}
 
 interface ActiveConversationProps {
   sessionId: string;
@@ -56,12 +48,6 @@ export function ActiveConversation({
   const sessionPresentation = useConversationStore((state) => state.sessionPresentation);
   const isMountedRef = useRef(true);
   const hasConnectedRef = useRef(false);
-  const [recommendationsOpen, setRecommendationsOpen] = useState(false);
-  const recommendationsWide = useSyncExternalStore(
-    subscribeRecommendationsViewport,
-    isWideRecommendationsViewport,
-    () => false,
-  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -175,6 +161,23 @@ export function ActiveConversation({
           ) : null}
         </div>
 
+        {voiceAssistant.agent && (
+          <SpeechLimitNotice
+            key={JSON.stringify([
+              sessionId,
+              sessionGen,
+              authorizedRevision,
+              voiceAssistant.agent.identity,
+              voiceAssistant.agent.sid,
+            ])}
+            agent={voiceAssistant.agent}
+            sessionId={sessionId}
+            sessionGen={sessionGen}
+            boundPrincipal={boundPrincipal}
+            authorizedRevision={authorizedRevision}
+          />
+        )}
+
         <div className="practice-session__controls">
           <div className="practice-session__audio-controls min-w-0">
             <VoiceAssistantControlBar controls={{ leave: false }} />
@@ -195,26 +198,38 @@ export function ActiveConversation({
         <ChatSubtitles />
       </div>
 
-      <div className="session-layout__recommendations min-w-0">
-        <button
-          type="button"
-          data-testid="answer-recs-toggle"
-          aria-expanded={recommendationsOpen}
-          aria-controls="answer-recommendations-panel"
-          onClick={() => setRecommendationsOpen((open) => !open)}
-          className="practice-session__recommendations-toggle border-border-default bg-surface text-text-default hover:bg-surface-alt flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[14px] border px-4 py-2 text-left text-sm font-semibold transition-colors lg:hidden"
-        >
-          <span>{zhCN.answerRecommendations.title}</span>
-          <span aria-hidden="true" className="text-text-muted text-lg leading-none">
-            {recommendationsOpen ? "−" : "+"}
-          </span>
-        </button>
-        <div
-          id="answer-recommendations-panel"
-          className={`mt-2 min-w-0 lg:mt-0 ${recommendationsOpen ? "block" : "hidden lg:block"}`}
-        >
-          <AnswerRecommendations visible={recommendationsWide || recommendationsOpen} />
-        </div>
+      <AnswerPanel key={JSON.stringify([sessionId, sessionGen])} />
+    </div>
+  );
+}
+
+// Keep the same caption observer and turn cache when disabled. Only an explicit
+// click changes consent. The viewport controls layout through CSS alone.
+function AnswerPanel() {
+  const [enabled, setEnabled] = useState(false);
+  return (
+    <div className="session-layout__recommendations min-w-0">
+      <button
+        type="button"
+        data-testid="answer-recs-toggle"
+        aria-expanded={enabled}
+        aria-controls="answer-recommendations-panel"
+        aria-describedby={enabled ? undefined : "answer-recommendations-cost"}
+        onClick={() => setEnabled((open) => !open)}
+        className="practice-session__recommendations-toggle border-border-default bg-surface text-text-default hover:bg-surface-alt flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[14px] border px-4 py-2 text-left text-sm font-semibold transition-colors"
+      >
+        <span>{enabled ? voiceZh.disableHints : voiceZh.enableHints}</span>
+        <span aria-hidden="true" className="text-text-muted text-lg leading-none">
+          {enabled ? "−" : "+"}
+        </span>
+      </button>
+      {!enabled && (
+        <p id="answer-recommendations-cost" className="text-text-muted mt-2 text-sm">
+          {voiceZh.hintCost}
+        </p>
+      )}
+      <div id="answer-recommendations-panel" className="mt-2 min-w-0" hidden={!enabled}>
+        <AnswerRecommendations visible={enabled} />
       </div>
     </div>
   );
@@ -222,14 +237,9 @@ export function ActiveConversation({
 
 function resolveScenarioLabel(presentation: SessionPresentation | null): string {
   const scenarioName = presentation?.scenarioName?.trim();
-  if (scenarioName) return scenarioName;
-
-  const mode = presentation?.mode;
-  const modeLabels: Readonly<Record<string, string>> = zhCN.activeSessions.modes;
-  if (mode && Object.prototype.hasOwnProperty.call(modeLabels, mode)) {
-    return modeLabels[mode] ?? zhCN.activeSessions.unknownMode;
-  }
-  return zhCN.activeSessions.unknownMode;
+  if (!scenarioName) return resolveModeLabel(presentation?.mode);
+  const { displayTitle, hasLocalizedTitle } = getScenarioLabels(scenarioName);
+  return hasLocalizedTitle ? displayTitle : scenarioName;
 }
 
 function SessionTimer({ startedAt }: { startedAt: string | null }) {

@@ -2,7 +2,7 @@
 EchoTalk Provider 注册中心与插件集构造收口边界 (RF-09 ProviderRegistry)。
 
 负责将已解析并解密的自定义凭据快照或系统默认设置组织构建为四个管线插件 (STT, LLM, TTS, VAD)：
-1. from_custom: 仅接收 ResolvedCustomCredentials 不可变快照，不接触 ORM 模型、不解密、
+1. from_custom: 仅接收高级组合或平台凭据不可变快照，不接触 ORM 模型、不解密、
    不修改系统环境变量、不自行兜底默认值。
 2. 严格保持插件构造顺序（STT → LLM → TTS → VAD）与异常短路：若前序角色构造抛错，
    后续角色构造绝不执行。
@@ -14,7 +14,10 @@ EchoTalk Provider 注册中心与插件集构造收口边界 (RF-09 ProviderRegi
 
 from typing import Any
 
-from livekit_agent.credential_resolver import ResolvedCustomCredentials
+from livekit_agent.credential_resolver import (
+    ResolvedCustomCredentials,
+    ResolvedPlatformCredential,
+)
 from livekit_agent.plugin_factory import PluginFactory, SessionPlugins
 
 
@@ -24,7 +27,7 @@ class ProviderRegistry:
     @classmethod
     def from_custom(
         cls,
-        resolved: ResolvedCustomCredentials,
+        resolved: ResolvedCustomCredentials | ResolvedPlatformCredential,
     ) -> dict[str, Any]:
         """
         根据已解析凭据快照构建自定义轨插件集。
@@ -32,15 +35,35 @@ class ProviderRegistry:
         构造顺序严格为 STT → LLM → TTS → VAD，任一角色失败立即短路中断。
 
         参数:
-            resolved: ResolvedCustomCredentials 不可变凭据快照
+            resolved: 不可变凭据快照
 
         返回:
             {"stt": ..., "llm": ..., "tts": ..., "vad": ...}
 
         异常:
-            TypeError: 当 resolved 并非 ResolvedCustomCredentials 实例时
+            TypeError: 非法凭据快照
             PluginInitError: 当 provider 不支持或 API Key 校验失败时
         """
+        if isinstance(resolved, ResolvedPlatformCredential):
+
+            def platform_llm():
+                return PluginFactory.create_llm(
+                    resolved.provider, resolved.api_key, resolved.model
+                )
+
+            return SessionPlugins(
+                {
+                    "stt": PluginFactory.create_platform_stt(
+                        resolved.provider, resolved.api_key
+                    ),
+                    "llm": platform_llm(),
+                    "tts": PluginFactory.create_platform_tts(
+                        resolved.provider, resolved.api_key
+                    ),
+                    "vad": PluginFactory.create_vad(),
+                },
+                platform_llm,
+            )
         if not isinstance(resolved, ResolvedCustomCredentials):
             raise TypeError(
                 f"resolved 必须为 ResolvedCustomCredentials 实例，收到: {type(resolved).__name__}"

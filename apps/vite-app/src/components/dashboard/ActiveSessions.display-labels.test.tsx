@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as api from "@/lib/api";
 import * as auth from "@/lib/auth";
-import { formatStartedAt, resolveModeLabel } from "./activeSessions/shared";
+import { formatStartedAt, resolveModeLabel } from "@/i18n/sessionLabels";
 import { ActiveSessions } from "./ActiveSessions";
 import { useAppStore } from "@/store/appStore";
 

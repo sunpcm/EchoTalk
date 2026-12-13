@@ -31,6 +31,7 @@ from services.assessment_providers import (
     validate_grammar_evaluation,
     validate_pronunciation_evaluation,
 )
+from services.grammar_evidence import GrammarEvidenceError, validate_grammar_evidence
 from services.knowledge.bkt_model import BKTParams, update_mastery
 from services.knowledge.skill_updater import phoneme_error_to_skill
 from services.learning_event_canonical import (
@@ -279,14 +280,17 @@ async def analyze_session(
             .order_by(Transcript.timestamp_ms)
         )
         result = await db.execute(stmt)
-        transcripts = result.scalars().all()
-        if not transcripts:
+        user_turns = tuple(
+            row.content
+            for row in result.scalars().all()
+            if row.role == TranscriptRole.user
+        )
+        if not user_turns:
             progress.mark_unreached("no_user_transcript")
             _publish_coverage(progress.snapshot("no_input"))
             logger.info("会话 %s 无用户转录，跳过分析", session_id)
             return None
 
-        full_text = " ".join(t.content for t in transcripts)
         assessment: PronunciationAssessment | None = None
         bkt_assessment: PronunciationAssessment | None = None
         progress.direction = "pronunciation"
@@ -314,7 +318,7 @@ async def analyze_session(
                 progress.phase = "evaluation"
                 try:
                     evaluation = await provider.evaluate(
-                        TranscriptAssessmentInput(full_text)
+                        TranscriptAssessmentInput(" ".join(user_turns))
                     )
                     validate_pronunciation_evaluation(evaluation)
                 except asyncio.CancelledError:
@@ -369,7 +373,7 @@ async def analyze_session(
             logger.info("会话 %s 未启用发音评估服务，跳过发音评估", session_id)
 
         grammar_errors = await _detect_grammar_errors(
-            session_id, full_text, db, progress=progress
+            session_id, user_turns, db, progress=progress
         )
         progress.phase = "orchestration"
         progress.direction = None
@@ -457,7 +461,7 @@ def _build_ledger_coverage(
 
 async def _detect_grammar_errors(
     session_id: uuid.UUID,
-    text: str,
+    user_turns: Sequence[str],
     db: AsyncSession,
     *,
     progress: _CoverageProgress,
@@ -488,13 +492,30 @@ async def _detect_grammar_errors(
     metadata = provider.metadata
     progress.phase = "evaluation"
     try:
+        # Keep demo rules' historical input. SGEC sees turn boundaries, but
+        # only the original individual turns are authoritative for evidence.
+        text = (" " if metadata.is_synthetic else "\n").join(user_turns)
         evaluation = await provider.evaluate(TranscriptAssessmentInput(text))
         validate_grammar_evaluation(evaluation)
+        # SGEC copies the trusted invocation's synthetic flag to every finding.
+        # Validate before publishing evaluated coverage or staging any row.
+        if not evaluation.metadata.is_synthetic:
+            validate_grammar_evidence(user_turns, evaluation.findings)
     except asyncio.CancelledError:
         progress.grammar = DirectionCoverage(
             "failed", reason="cancelled", metadata=metadata
         )
         raise
+    except GrammarEvidenceError as exc:
+        progress.grammar = DirectionCoverage(
+            "failed", reason="exception", metadata=metadata
+        )
+        logger.warning("Grammar evidence rejected: reason=%s", exc)
+        raise AnalysisServiceError(
+            KnownAnalysisErrorCode.ANALYSIS_FAILED.value,
+            f"Grammar evidence rejected: {exc}",
+            retryable=False,
+        ) from exc
     except SGECProviderError as exc:
         progress.grammar = DirectionCoverage(
             "failed", reason="exception", metadata=metadata
@@ -502,7 +523,9 @@ async def _detect_grammar_errors(
         raise AnalysisServiceError(
             KnownAnalysisErrorCode.ANALYSIS_FAILED.value,
             f"Grammar provider failed: {exc.code}",
-            retryable=True,
+            # Retrying a rejected response would repeat a paid inference.
+            # Explicit user retries still follow the public analysis_failed policy.
+            retryable=exc.code in {"sgec_llm_timeout", "sgec_llm_transport_failed"},
         ) from exc
     except Exception:
         progress.grammar = DirectionCoverage(
@@ -539,92 +562,6 @@ async def _detect_grammar_errors(
             len(evaluation.findings),
         )
     return created
-
-
-async def update_knowledge(
-    session_id: uuid.UUID,
-    user_id: uuid.UUID,
-    db: AsyncSession,
-) -> None:
-    """
-    根据发音评估和语法错误更新 BKT 知识状态。
-
-    1. 读取 PronunciationAssessment 和 GrammarErrors
-    2. 映射每个错误到 skill_id
-    3. 调用 BKT update_mastery 更新掌握概率
-    4. 写入 KnowledgeState
-    """
-    stmt = select(PronunciationAssessment).where(
-        PronunciationAssessment.session_id == session_id
-    )
-    result = await db.execute(stmt)
-    assessment = result.scalar_one_or_none()
-
-    stmt = select(GrammarError).where(GrammarError.session_id == session_id)
-    result = await db.execute(stmt)
-    grammar_errors = result.scalars().all()
-
-    observations: dict[str, list[bool]] = {}
-
-    if (
-        assessment is not None
-        and not assessment.is_synthetic
-        and assessment.phoneme_alignment
-    ):
-        for entry in assessment.phoneme_alignment:
-            skill_id = phoneme_error_to_skill(entry)
-            if skill_id:
-                observations.setdefault(skill_id, []).append(entry["type"] == "correct")
-
-    for error in grammar_errors:
-        if not error.is_synthetic:
-            observations.setdefault(error.skill_tag, []).append(False)
-
-    if not observations:
-        logger.info("会话 %s 无可更新的技能", session_id)
-        return
-
-    all_skill_ids = list(observations.keys())
-    stmt = select(Skill.id).where(Skill.id.in_(all_skill_ids))
-    result = await db.execute(stmt)
-    valid_skills = {row[0] for row in result.all()}
-
-    if not valid_skills:
-        logger.info("会话 %s 无有效技能需更新", session_id)
-        return
-
-    stmt = select(KnowledgeState).where(
-        KnowledgeState.user_id == user_id,
-        KnowledgeState.skill_id.in_(valid_skills),
-    )
-    result = await db.execute(stmt)
-    existing_states = {state.skill_id: state for state in result.scalars().all()}
-
-    params = BKTParams()
-    for skill_id, obs_list in observations.items():
-        if skill_id not in valid_skills:
-            continue
-        state = existing_states.get(skill_id)
-        if state is None:
-            state = KnowledgeState(
-                id=uuid.uuid4(),
-                user_id=user_id,
-                skill_id=skill_id,
-                p_mastery=params.p_init,
-            )
-            db.add(state)
-            existing_states[skill_id] = state
-
-        for correct in obs_list:
-            state.p_mastery = update_mastery(state.p_mastery, correct, params)
-        state.updated_at = utc_now()
-
-    await db.flush()
-    logger.info(
-        "知识状态更新完成: session=%s, skills=%s",
-        session_id,
-        list(observations.keys()),
-    )
 
 
 # ───── BKT 知识状态更新 ─────

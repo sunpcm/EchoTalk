@@ -14,18 +14,15 @@ R1 静态 Review 修正：
 """
 
 import asyncio
-import os
 import uuid
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 
 import pytest
 from alembic.script import ScriptDirectory
 from sqlalchemy import delete, select, text
 from sqlalchemy import event as sa_event
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agent_analysis_contract import KnownAnalysisErrorCode
@@ -44,12 +41,20 @@ from models.user import User
 from services import analysis_jobs
 from services import analysis_service as service
 from services.assessment_providers import AssessmentMetadata, TranscriptAssessmentInput
+from services.goal_evaluation import (
+    claim_next_goal_run,
+    create_goal_run,
+    execute_claimed_goal_run,
+)
 from services.knowledge.bkt_model import BKTParams, update_mastery
 from services.learning_event_replay import validate_learning_event_replay
+from services.session_goal_binding import bind_session_goal, resolve_goal_binding
 from services.sgec_llm import SGECLLMError
 from services.sgec_provider import SGECGrammarProvider, SGECProviderError
 from services.user_account_deletion import delete_user_account
 from services.user_data_export import build_user_data_export
+from tests.pg_owner_client import OwnerClient, isolated_pg_url
+from tests.schema_head import HEAD_REVISION
 from time_utils import utc_now
 
 FROZEN_BKT_VERSION = "bkt-v1"
@@ -59,33 +64,6 @@ FROZEN_BKT_PARAMS = {
     "p_slip": 0.1,
     "p_guess": 0.2,
 }
-
-_DATABASE_PROFILES = {
-    ("127.0.0.1", 55446, "echotalk_b2_main_test"): "echotalk_b2_main_test",
-    ("localhost", 5432, "echotalk_test"): "echotalk",
-}
-
-
-def _sgec_database_url():
-    raw = os.environ.get("DATABASE_URL")
-    if not raw:
-        pytest.fail("SGEC pipeline requires explicit test DATABASE_URL", pytrace=False)
-    try:
-        parsed = make_url(raw)
-        split = urlsplit(raw)
-        target = (parsed.host, parsed.port, parsed.database)
-        valid = (
-            parsed.drivername in {"postgresql", "postgresql+asyncpg"}
-            and target in _DATABASE_PROFILES
-            and parsed.username == _DATABASE_PROFILES[target]
-            and not parsed.query
-            and not split.fragment
-        )
-    except Exception:
-        pytest.fail("SGEC pipeline test DATABASE_URL is invalid", pytrace=False)
-    if not valid:
-        pytest.fail("SGEC pipeline test database boundary mismatch", pytrace=False)
-    return parsed.set(drivername="postgresql+asyncpg")
 
 
 class QueuePayloadSource:
@@ -228,11 +206,11 @@ async def _add_skill(pipeline, skill_id):
 
 @pytest.fixture
 async def pipeline(monkeypatch):
-    url = _sgec_database_url()
+    url = isolated_pg_url()
     source_head = ScriptDirectory(
         str(Path(__file__).resolve().parents[1] / "alembic")
     ).get_current_head()
-    assert source_head == "b2_ledger_hardening"
+    assert source_head == HEAD_REVISION
     engine = create_async_engine(url, pool_pre_ping=True)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     user_id, session_id, job_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -389,7 +367,7 @@ def _seven_key_direction(direction):
 )
 def test_sgec_database_url_accepts_runtime_password(monkeypatch, raw_url):
     monkeypatch.setenv("DATABASE_URL", raw_url)
-    assert _sgec_database_url().render_as_string(hide_password=True)
+    assert isolated_pg_url().render_as_string(hide_password=True)
 
 
 @pytest.mark.parametrize(
@@ -411,7 +389,7 @@ def test_sgec_database_url_accepts_runtime_password(monkeypatch, raw_url):
 def test_sgec_database_url_rejects_guard_mismatch(monkeypatch, raw_url):
     monkeypatch.setenv("DATABASE_URL", raw_url)
     with pytest.raises(BaseException, match="database boundary mismatch"):
-        _sgec_database_url()
+        isolated_pg_url()
 
 
 def _capture_knowledge_sql(pipeline):
@@ -480,6 +458,47 @@ async def test_real_mapped_sgec_job_writes_events_and_frozen_bkt(pipeline, monke
     assert report.issues == ()
     assert report.read_only is True
     assert report.isolation_level == "repeatable read"
+
+
+@pytest.mark.asyncio
+async def test_teacher_only_evidence_fails_once_without_products(pipeline, monkeypatch):
+    # The first finding is valid. The second appears only in the teacher turn.
+    async with pipeline.factory() as db, db.begin():
+        db.add(
+            Transcript(
+                session_id=pipeline.session_id,
+                role=TranscriptRole.assistant,
+                content="He have a canary.",
+                timestamp_ms=2,
+            )
+        )
+    payload = _mapped_payload()
+    payload["errors"].append(
+        {
+            "skill_tag": "subject_verb_agreement",
+            "original": "He have",
+            "corrected": "He has",
+            "error_type": "wrong_3p_verb",
+            "confidence": 0.01,
+        }
+    )
+    source = QueuePayloadSource(payloads=[payload])
+    _patch_real_selection_source(monkeypatch, source=source)
+    await _run_job(pipeline)
+
+    job = await _job(pipeline)
+    assert source.calls == job.attempt_count == 1
+    assert job.status == AnalysisJobStatus.failed
+    assert job.next_retry_at is None
+    assert job.last_error_code == KnownAnalysisErrorCode.ANALYSIS_FAILED.value
+    assert job.last_error == "Grammar evidence rejected: not_found"
+    async with pipeline.factory() as db:
+        stmt = select(GrammarError).where(
+            GrammarError.session_id == pipeline.session_id
+        )
+        assert await db.scalar(stmt) is None
+    assert await _events(pipeline) == []
+    assert await _knowledge_states(pipeline) == []
 
 
 @pytest.mark.asyncio
@@ -703,9 +722,16 @@ async def test_bad_payload_rolls_back_job_and_products(
     await analysis_jobs.process_job(pipeline.job_id, pipeline.factory)
 
     job = await _job(pipeline)
-    assert job.status == AnalysisJobStatus.pending
-    assert job.attempt_count == 1
+    assert job.status == AnalysisJobStatus.failed
+    assert job.attempt_count == source.calls == 1
+    assert job.next_retry_at is None
     assert job.last_error_code == KnownAnalysisErrorCode.ANALYSIS_FAILED.value
+    assert analysis_jobs.can_retry_job(job)
+    async with pipeline.factory() as db:
+        stmt = select(GrammarError).where(
+            GrammarError.session_id == pipeline.session_id
+        )
+        assert await db.scalar(stmt) is None
     assert await _events(pipeline) == []
     assert await _knowledge_states(pipeline) == []
 
@@ -779,3 +805,151 @@ async def test_export_projects_sgec_facts_and_account_deletion_removes_ledger(
                 select(KnowledgeState).where(KnowledgeState.user_id == pipeline.user_id)
             )
         ).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_targeted_practice_after_real_correction(pipeline, monkeypatch):
+    source = QueuePayloadSource(payloads=[_mapped_payload(confidence=0.72)])
+    _patch_real_selection_source(monkeypatch, source=source)
+    await _run_job(pipeline)
+    path = f"/api/assessments/{pipeline.session_id}/grammar"
+    states = "/api/assessments/knowledge/states"
+    owner, other = pipeline.user_id, uuid.uuid4()
+    async with OwnerClient(pipeline.factory, owner) as client:
+        (correction,) = (await client.get(path)).json()
+        activity = correction["practice"]
+        assert activity["scenario_name"] == "yesterdays_trip"
+        first = (await client.get("/api/curriculum/next?include_goals=true")).json()
+        assert first["recommendations"][0] == activity
+        (before,) = (await client.get(states)).json()
+        assert before["correction_count"] == 1
+        assert before["practice_successes"] == 0
+        target = activity["goal_binding"]
+        binding = resolve_goal_binding(
+            target["material_id"], target["material_version"]
+        )
+
+    # Keep all sessions and the second account inside a single rollback boundary.
+    async with pipeline.engine.connect() as connection:
+        transaction = await connection.begin()
+        factory = async_sessionmaker(
+            connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
+        try:
+            async with factory() as db, db.begin():
+                db.add(User(id=other, email=f"other-{other}@example.invalid"))
+                await db.flush()
+                advanced = resolve_goal_binding("mat_practice_verb_tense_past_b2", 1)
+                for student, utterance, goal in (
+                    (owner, "I went to the park yesterday.", binding),
+                    (owner, "I went to the airport.", advanced),
+                    (owner, "My teacher said this. I went to the park.", binding),
+                    (owner, "Let me read the example. I went to the park.", advanced),
+                    (owner, "This is just an example. I went to the park.", binding),
+                    (owner, "What does this mean? I went to the park.", advanced),
+                    (
+                        owner,
+                        "Please explain the following sentence. I went to the park.",
+                        binding,
+                    ),
+                    (
+                        owner,
+                        (
+                            "I went to the park.",
+                            "I go to the park yesterday. I read a book there.",
+                        ),
+                        advanced,
+                    ),
+                    (owner, "I go to the park yesterday.", binding),
+                    (
+                        owner,
+                        (
+                            "I went to the market yesterday.",
+                            "I go to the market yesterday. They had free samples.",
+                        ),
+                        binding,
+                    ),
+                    (
+                        owner,
+                        (
+                            "I went to the park yesterday.",
+                            "I go to the park yesterday. It's my parents' favorite place.",
+                        ),
+                        binding,
+                    ),
+                    (
+                        owner,
+                        (
+                            "I went to the park yesterday.",
+                            "I go to the park yesterday. I said hello to my friends.",
+                        ),
+                        advanced,
+                    ),
+                    (
+                        owner,
+                        (
+                            "I went to the park yesterday.",
+                            "The sign reads 'Welcome.' I go to the park yesterday.",
+                        ),
+                        binding,
+                    ),
+                    (
+                        owner,
+                        "I go to the park yesterday. Sorry, I went to the park.",
+                        advanced,
+                    ),
+                    (owner, "Thank you.", binding),
+                    (other, "I went to the museum.", binding),
+                ):
+                    session = Session(
+                        user_id=student,
+                        mode=SessionMode.scenario,
+                        status=SessionStatus.active,
+                    )
+                    db.add(session)
+                    await db.flush()
+                    await bind_session_goal(
+                        db, session_id=session.id, user_id=student, binding=goal
+                    )
+                    turns = (utterance,) if isinstance(utterance, str) else utterance
+                    transcript = [(TranscriptRole.user, turn) for turn in turns]
+                    transcript.append((TranscriptRole.assistant, "I went to the park."))
+                    for timestamp_ms, (role, content) in enumerate(transcript, 1):
+                        db.add(
+                            Transcript(
+                                session_id=session.id,
+                                role=role,
+                                content=content,
+                                timestamp_ms=timestamp_ms,
+                            )
+                        )
+                    session.status = SessionStatus.completed
+                    session.ended_at = utc_now()
+                    await db.flush()
+                    run = await create_goal_run(
+                        db, session_id=session.id, user_id=student
+                    )
+                    assert run is not None and await claim_next_goal_run(db) == run.id
+                    await execute_claimed_goal_run(run.id, db)
+            async with OwnerClient(factory, owner) as client:
+                (after,) = (await client.get(states)).json()
+                assert after == {**before, "practice_successes": 2}
+                assert (await client.get(states + "?include_practice=true")).json() == [
+                    after
+                ]
+            async with OwnerClient(factory, other) as client:
+                assert (await client.get(states)).json() == []
+                (progress,) = (
+                    await client.get(states + "?include_practice=true")
+                ).json()
+                assert progress == {
+                    "skill_id": "verb_tense_past",
+                    "skill_name": before["skill_name"],
+                    "skill_category": "grammar",
+                    "correction_count": 0,
+                    "practice_successes": 1,
+                }
+                assert (await client.get(states)).json() == []
+                assert (await client.get(path)).status_code == 404
+        finally:
+            await transaction.rollback()

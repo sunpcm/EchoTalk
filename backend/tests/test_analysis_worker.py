@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from models.analysis import AnalysisJob, AnalysisJobStatus
 from models.exercise import GrammarError, PronunciationAssessment
-from models.knowledge import KnowledgeState, Skill
+from models.knowledge import SEED_SKILLS, KnowledgeState
 from models.learning_event import LearningEvent
 from models.session import (
     Session,
@@ -32,6 +32,7 @@ from models.session import (
     TranscriptRole,
 )
 from models.user import User
+from seed_reference_data import seed_skills
 from services import analysis_jobs, analysis_service
 from tests.learning_event_gate_helper import open_learning_event_gate
 from time_utils import utc_now
@@ -51,6 +52,7 @@ class MemoryQueue:
     """Transactional test queue, with explicit barriers instead of timing sleeps."""
 
     def __init__(self):
+        self.skills = {skill["id"] for skill in SEED_SKILLS}
         self.jobs = {}
         self.products = []
         self.connections = 0
@@ -66,6 +68,9 @@ class MemoryQueue:
         queue = self
 
         class Transaction:
+            async def scalars(self, _stmt):
+                return queue.skills
+
             @asynccontextmanager
             async def begin(self):
                 snapshot = copy.deepcopy((queue.jobs, queue.products))
@@ -127,6 +132,155 @@ def memory_queue(monkeypatch):
     monkeypatch.setattr(worker, "claim_next_goal_run", claim_goal)
     monkeypatch.setattr(worker, "process_goal_run", process_goal)
     return queue
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [True, False])
+async def test_incomplete_skills_block_only_analysis_until_repaired(
+    memory_queue, monkeypatch, caplog, empty
+):
+    queue = memory_queue
+    queue.jobs["analysis"] = "pending"
+    complete = queue.skills.copy()
+    queue.skills = set() if empty else (complete - {"article_usage"}) | {"extension"}
+    stop = asyncio.Event()
+    goals = []
+
+    async def claim_goal(_db):
+        return "goal"
+
+    async def process_goal(run, _factory):
+        goals.append(run)
+        if len(goals) == 2:
+            queue.skills.update(complete)
+        if len(goals) > 2:
+            stop.set()
+
+    async def process_analysis(job, _factory):
+        queue.products.append(job)
+        stop.set()
+
+    monkeypatch.setattr(worker, "claim_next_goal_run", claim_goal)
+    monkeypatch.setattr(worker, "process_goal_run", process_goal)
+    monkeypatch.setattr(worker, "process_job", process_analysis)
+    await asyncio.wait_for(worker.run_forever(stop, session_factory=queue.session), 1)
+    assert goals == ["goal", "goal"]
+    assert queue.products == ["analysis"]
+    assert caplog.text.count("missing built-in skills") == 1
+    assert "article_usage" in caplog.text
+    assert "extension" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failed_catalog_read_rolls_back_and_still_runs_goal(
+    memory_queue, monkeypatch, caplog
+):
+    stop = asyncio.Event()
+    memory_queue.jobs["analysis"] = "pending"
+    processed = []
+
+    async def broken_read(_db):
+        raise RuntimeError("private database details")
+
+    async def claim_goal(_db):
+        return "goal"
+
+    async def process_goal(run, _factory):
+        processed.append(run)
+        stop.set()
+
+    monkeypatch.setattr(worker, "missing_skill_ids", broken_read)
+    monkeypatch.setattr(worker, "claim_next_goal_run", claim_goal)
+    monkeypatch.setattr(worker, "process_goal_run", process_goal)
+    await asyncio.wait_for(
+        worker.run_forever(stop, session_factory=memory_queue.session), 1
+    )
+    assert not memory_queue.claimed.is_set()
+    assert memory_queue.jobs == {"analysis": "pending"}
+    assert processed == ["goal"]
+    assert "Worker analysis poll failed (RuntimeError)" in caplog.text
+    assert "private database details" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_repeated_shutdown_during_analysis_spends_no_goal_attempts(
+    memory_queue, monkeypatch
+):
+    queue = memory_queue
+    attempts = []
+    completed = []
+
+    async def claim_goal(_db):
+        attempts.append("goal")
+        return "goal"
+
+    async def process_goal(run, _factory):
+        completed.append(run)
+        stop.set()
+
+    monkeypatch.setattr(worker, "claim_next_goal_run", claim_goal)
+    monkeypatch.setattr(worker, "process_goal_run", process_goal)
+    for number in range(3):
+        stop = asyncio.Event()
+        queue.processing.clear()
+        queue.release.clear()
+        queue.jobs[number] = "pending"
+        task = asyncio.create_task(
+            worker.run_forever(stop, session_factory=queue.session)
+        )
+        await asyncio.wait_for(queue.processing.wait(), 1)
+        stop.set()
+        queue.release.set()
+        await asyncio.wait_for(task, 1)
+        assert queue.jobs[number] == "succeeded"
+        assert attempts == completed == []
+        assert_no_worker_tasks()
+
+    stop = asyncio.Event()
+    await asyncio.wait_for(worker.run_forever(stop, session_factory=queue.session), 1)
+    assert attempts == completed == ["goal"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [None, "analysis", "goal"])
+async def test_backlogs_alternate_separate_transactions_even_on_processor_error(
+    memory_queue, monkeypatch, caplog, broken
+):
+    stop = asyncio.Event()
+    seen = []
+    transactions = []
+
+    async def claim_analysis(db):
+        transactions.append(db)
+        seen.append("claim analysis")
+        return "analysis"
+
+    async def claim_goal(db):
+        transactions.append(db)
+        seen.append("claim goal")
+        return "goal"
+
+    async def process(kind, _factory):
+        seen.append("process " + kind)
+        if len(seen) >= 12:
+            stop.set()
+        if kind == broken:
+            raise RuntimeError("private error body")
+
+    monkeypatch.setattr(worker, "claim_next_job", claim_analysis)
+    monkeypatch.setattr(worker, "claim_next_goal_run", claim_goal)
+    monkeypatch.setattr(worker, "process_job", process)
+    monkeypatch.setattr(worker, "process_goal_run", process)
+    await asyncio.wait_for(
+        worker.run_forever(stop, session_factory=memory_queue.session), 1
+    )
+    assert (
+        seen == ["claim analysis", "process analysis", "claim goal", "process goal"] * 3
+    )
+    assert len(set(transactions)) == 6
+    assert "private error body" not in caplog.text
+    if broken:
+        assert f"Worker {broken} poll failed (RuntimeError)" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -289,7 +443,14 @@ async def test_external_cancellation_propagates_and_releases_transaction(memory_
 
 
 @pytest.mark.asyncio
-async def test_recovery_exception_is_not_a_successful_shutdown(memory_queue):
+async def test_both_queues_unavailable_is_not_a_successful_shutdown(
+    memory_queue, monkeypatch
+):
+    async def fail_goal(_db):
+        raise RuntimeError("fixture recovery failure")
+
+    monkeypatch.setattr(worker, "recover_stale_goal_runs", fail_goal)
+
     async def fail():
         raise RuntimeError("fixture recovery failure")
 
@@ -406,6 +567,9 @@ def test_real_posix_signals_exit_zero_dispose_and_restore(stop_signal, fallback)
         @asynccontextmanager
         async def session():
             class DB:
+                async def scalars(self, stmt):
+                    from models.knowledge import SEED_SKILLS
+                    return [skill["id"] for skill in SEED_SKILLS]
                 @asynccontextmanager
                 async def begin(self):
                     yield
@@ -495,6 +659,9 @@ def test_cli_cancellation_resistant_job_exits_nonzero_within_outer_stop_budget()
         @asynccontextmanager
         async def session():
             class DB:
+                async def scalars(self, stmt):
+                    from models.knowledge import SEED_SKILLS
+                    return [skill["id"] for skill in SEED_SKILLS]
                 @asynccontextmanager
                 async def begin(self):
                     yield
@@ -727,6 +894,7 @@ async def postgres_worker_job(monkeypatch):
                 == source_head
             )
             identity_verified = True
+            await seed_skills(db)
             db.add(User(id=user_id, email=f"worker-{user_id}@example.invalid"))
             await db.flush()
             db.add(
@@ -1041,23 +1209,10 @@ async def test_postgres_external_cancel_does_not_persist_failure_or_partial_prod
             await asyncio.gather(task, return_exceptions=True)
 
 
-async def ensure_test_skills(db):
-    for skill_id, name, category in (
-        ("article_usage", "Article usage", "grammar"),
-        ("th_sounds", "TH sounds", "pronunciation"),
-        ("verb_tense_past", "Past tense", "grammar"),
-        ("subject_verb_agreement", "Subject-verb agreement", "grammar"),
-    ):
-        if await db.get(Skill, skill_id) is None:
-            db.add(Skill(id=skill_id, name=name, category=category))
-    await db.flush()
-
-
 @pytest.mark.asyncio
 async def test_postgres_all_synthetic_skips_knowledge(postgres_worker_job):
     factory, _engine, user_id, session_id, job_id = postgres_worker_job
     async with factory() as db, db.begin():
-        await ensure_test_skills(db)
         assert await analysis_jobs.claim_next_job(db) == job_id
         await analysis_jobs.execute_claimed_job(job_id, db)
 
@@ -1081,7 +1236,6 @@ async def test_postgres_real_pronunciation_only_updates_bkt(postgres_worker_job)
         {"type": "substitution", "expected": "TH", "actual": "S", "position": 0}
     ]
     async with factory() as db, db.begin():
-        await ensure_test_skills(db)
         db.add(
             PronunciationAssessment(
                 id=uuid.uuid4(),
@@ -1128,7 +1282,6 @@ async def test_postgres_real_grammar_only_updates_bkt(postgres_worker_job):
         {"type": "substitution", "expected": "TH", "actual": "S", "position": 0}
     ]
     async with factory() as db, db.begin():
-        await ensure_test_skills(db)
         db.add(
             PronunciationAssessment(
                 id=uuid.uuid4(),
@@ -1206,7 +1359,6 @@ async def test_postgres_both_real_sources_update_bkt(postgres_worker_job):
         {"type": "substitution", "expected": "TH", "actual": "S", "position": 0}
     ]
     async with factory() as db, db.begin():
-        await ensure_test_skills(db)
         db.add(
             PronunciationAssessment(
                 id=uuid.uuid4(),
@@ -1270,7 +1422,6 @@ async def test_postgres_no_elsa_runs_grammar(postgres_worker_job, monkeypatch):
     monkeypatch.setattr(analysis_service.settings, "USE_MOCK_ELSA", False)
 
     async with factory() as db, db.begin():
-        await ensure_test_skills(db)
         assert await analysis_jobs.claim_next_job(db) == job_id
         await analysis_jobs.execute_claimed_job(job_id, db)
 

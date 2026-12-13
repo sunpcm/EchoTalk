@@ -167,5 +167,225 @@
     "primary_skill": "verb_tense_past",
     "skill_tags": ["verb_tense_past", "word_stress"],
     "priority": 10
+  },
+  {
+    "id": "mat_practice_verb_tense_past",
+    "document": "Where did you go yesterday? You are a friend catching up after a day out. Ask the learner where they went yesterday, then ask about the place. Elicit a first-person answer using the simple past of go. Do not supply the answer.",
+    "scenario_name": "yesterdays_trip",
+    "difficulty_cefr": "A2",
+    "cefr_numeric": 2,
+    "category": "grammar",
+    "primary_skill": "verb_tense_past",
+    "skill_tags": ["verb_tense_past"],
+    "priority": 11,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_verb_tense_past:use_target_form",
+        "goal_version": 1,
+        "description_en": "Say where you went yesterday using the past tense of go.",
+        "description_zh": "用 go 的过去式说出自己去了哪里。",
+        "criteria": ["Use I went to followed by a destination."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_article_usage",
+    "document": "You work at a food stall with apples and sandwiches. Ask the learner to order one of these snacks, then ask what they would like to drink. Elicit the indefinite article with a singular noun. Do not supply the answer.",
+    "scenario_name": "order_a_snack",
+    "difficulty_cefr": "A2",
+    "cefr_numeric": 2,
+    "category": "grammar",
+    "primary_skill": "article_usage",
+    "skill_tags": ["article_usage"],
+    "priority": 12,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_article_usage:use_target_form",
+        "goal_version": 1,
+        "description_en": "Order one apple or one sandwich using the right indefinite article.",
+        "description_zh": "用合适的冠词点一个苹果或一份三明治。",
+        "criteria": ["Make a direct order for an apple or a sandwich."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_verb_tense_present",
+    "document": "You are a new coworker. Find out how the learner usually gets to work. Start by asking about their normal commute. Elicit a habitual first-person answer in the simple present using take, walk or cycle without supplying the answer.",
+    "scenario_name": "daily_commute",
+    "difficulty_cefr": "A2",
+    "cefr_numeric": 2,
+    "category": "grammar",
+    "primary_skill": "verb_tense_present",
+    "skill_tags": ["verb_tense_present"],
+    "priority": 13,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_verb_tense_present:use_target_form",
+        "goal_version": 1,
+        "description_en": "Use the simple present to describe your usual commute.",
+        "description_zh": "用一般现在时说说自己平时怎样去上班。",
+        "criteria": ["Use I take the bus or train, I walk, or I cycle to work."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_subject_verb_agreement",
+    "document": "You both know a friend who works at a bank or a school. Ask the learner where that friend works and how he or she travels to work. Elicit a short third-person statement using work or take, without giving an answer.",
+    "scenario_name": "a_friends_routine",
+    "difficulty_cefr": "A2",
+    "cefr_numeric": 2,
+    "category": "grammar",
+    "primary_skill": "subject_verb_agreement",
+    "skill_tags": ["subject_verb_agreement"],
+    "priority": 14,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_subject_verb_agreement:use_target_form",
+        "goal_version": 1,
+        "description_en": "Describe where a friend works or how they get there using he or she.",
+        "description_zh": "用 he 或 she 介绍朋友的工作地点或通勤方式，注意动词形式。",
+        "criteria": ["Use he or she with works and a place, or takes and transport."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_preposition",
+    "document": "You are meeting the learner at a station. Ask for a time to meet today and invite the learner to suggest a specific clock time. Elicit at with a time without supplying it.",
+    "scenario_name": "station_meetup",
+    "difficulty_cefr": "A2",
+    "cefr_numeric": 2,
+    "category": "grammar",
+    "primary_skill": "preposition",
+    "skill_tags": ["preposition"],
+    "priority": 15,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_preposition:use_target_form",
+        "goal_version": 1,
+        "description_en": "Suggest a meeting time using at with a clock time.",
+        "description_zh": "约定见面时间，在具体钟点前使用合适的介词。",
+        "criteria": ["Propose meeting at a particular clock time."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_verb_tense_past_b2",
+    "document": "You are working at a lost property desk. Ask where the visitor went yesterday, using the park, museum or station as possible destinations. Then reconstruct the order of events with a follow-up. First elicit a short, direct answer using the past tense of go. Do not supply the answer.",
+    "scenario_name": "lost_city_pass",
+    "difficulty_cefr": "B2",
+    "cefr_numeric": 4,
+    "category": "grammar",
+    "primary_skill": "verb_tense_past",
+    "skill_tags": ["verb_tense_past"],
+    "priority": 16,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_verb_tense_past_b2:use_target_form",
+        "goal_version": 1,
+        "description_en": "Say where you went yesterday using the past tense of go.",
+        "description_zh": "用 go 的过去式说出自己去了哪里。",
+        "criteria": ["Use I went to followed by a destination."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_article_usage_b2",
+    "document": "You are a conference caterer with apples and sandwiches left. Ask the guest to order one snack, then negotiate a last-minute change to the group menu. Elicit the indefinite article in a direct order before moving on. Do not give the answer.",
+    "scenario_name": "catering_change",
+    "difficulty_cefr": "B2",
+    "cefr_numeric": 4,
+    "category": "grammar",
+    "primary_skill": "article_usage",
+    "skill_tags": ["article_usage"],
+    "priority": 17,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_article_usage_b2:use_target_form",
+        "goal_version": 1,
+        "description_en": "Order one apple or one sandwich using the right indefinite article.",
+        "description_zh": "用合适的冠词点一个苹果或一份三明治。",
+        "criteria": ["Make a direct order for an apple or a sandwich."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_verb_tense_present_b2",
+    "document": "You are a transport planner. Start with a short question about how the learner normally gets to work by bus, train, subway, bicycle or on foot. Then compare the impact of a proposed service change. Elicit a short first-person statement using take, walk or cycle, without giving an answer.",
+    "scenario_name": "commuter_survey",
+    "difficulty_cefr": "B2",
+    "cefr_numeric": 4,
+    "category": "grammar",
+    "primary_skill": "verb_tense_present",
+    "skill_tags": ["verb_tense_present"],
+    "priority": 18,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_verb_tense_present_b2:use_target_form",
+        "goal_version": 1,
+        "description_en": "Use the simple present to describe your usual commute.",
+        "description_zh": "用一般现在时说说自己平时怎样去上班。",
+        "criteria": ["Use I take the bus or train, I walk, or I cycle to work."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_subject_verb_agreement_b2",
+    "document": "Arrange a visit for a colleague. Ask the learner for a short statement about where he or she works or how that person travels to work. Then discuss scheduling constraints. Elicit the third-person singular of work or take without modelling the answer.",
+    "scenario_name": "a_colleagues_schedule",
+    "difficulty_cefr": "B2",
+    "cefr_numeric": 4,
+    "category": "grammar",
+    "primary_skill": "subject_verb_agreement",
+    "skill_tags": ["subject_verb_agreement"],
+    "priority": 19,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_subject_verb_agreement_b2:use_target_form",
+        "goal_version": 1,
+        "description_en": "Describe where a friend works or how they get there using he or she.",
+        "description_zh": "用 he 或 she 介绍朋友的工作地点或通勤方式，注意动词形式。",
+        "criteria": ["Use he or she with works and a place, or takes and transport."],
+        "evidence_types": ["transcript"]
+      }
+    ]
+  },
+  {
+    "id": "mat_practice_preposition_b2",
+    "document": "You are travelling with the learner after a train cancellation. Ask for a specific time to meet at the station. Invite a short meeting proposal using a clock time. Then negotiate an alternative connection. Elicit the time preposition without supplying it.",
+    "scenario_name": "train_delay",
+    "difficulty_cefr": "B2",
+    "cefr_numeric": 4,
+    "category": "grammar",
+    "primary_skill": "preposition",
+    "skill_tags": ["preposition"],
+    "priority": 20,
+    "material_version": 1,
+    "goals": [
+      {
+        "goal_id": "mat_practice_preposition_b2:use_target_form",
+        "goal_version": 1,
+        "description_en": "Suggest a meeting time using at with a clock time.",
+        "description_zh": "约定见面时间，在具体钟点前使用合适的介词。",
+        "criteria": ["Propose meeting at a particular clock time."],
+        "evidence_types": ["transcript"]
+      }
+    ]
   }
 ]

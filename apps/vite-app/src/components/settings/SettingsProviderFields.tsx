@@ -14,6 +14,8 @@ interface SettingsProviderFieldsProps {
   settings: UserSettingsResponse | null;
   sttProvider: string;
   llmProvider: string;
+  requiredKeys: Record<"stt" | "llm" | "tts", boolean>;
+  changedLlm: boolean;
   llmModel: string;
   ttsProvider: string;
   sttKey: string;
@@ -34,6 +36,8 @@ export function SettingsProviderFields({
   settings,
   sttProvider,
   llmProvider,
+  changedLlm,
+  requiredKeys,
   llmModel,
   ttsProvider,
   sttKey,
@@ -52,6 +56,7 @@ export function SettingsProviderFields({
       <div className="space-y-5">
         <ProviderGroup
           idPrefix="stt"
+          requiredHint={requiredKeys.stt ? t.requiredRole : undefined}
           label={t.sttProvider}
           options={STT_PROVIDER_OPTIONS}
           value={sttProvider}
@@ -70,8 +75,11 @@ export function SettingsProviderFields({
           onChange={onLlmProviderChange}
           apiKey={llmKey}
           onKeyChange={onLlmKeyChange}
-          hasKey={settings?.has_llm_key ?? false}
-          status={settings?.llm_status}
+          hasKey={!!settings?.has_llm_key && !changedLlm}
+          requiredHint={
+            requiredKeys.llm ? (changedLlm ? t.newLlmRequired : t.requiredRole) : undefined
+          }
+          status={changedLlm ? undefined : settings?.llm_status}
         >
           <div>
             <label
@@ -84,6 +92,7 @@ export function SettingsProviderFields({
               id="llm-model-input"
               type="text"
               value={llmModel}
+              maxLength={100}
               onChange={(event) => onLlmModelChange(event.target.value)}
               placeholder={t.llmModelPlaceholder}
               className="border-control-border bg-surface focus:ring-accent disabled:bg-surface-alt disabled:text-text-muted min-h-[44px] w-full rounded-md border px-3 py-1.5 text-sm transition-colors outline-none focus:ring-2 disabled:cursor-not-allowed"
@@ -93,6 +102,7 @@ export function SettingsProviderFields({
 
         <ProviderGroup
           idPrefix="tts"
+          requiredHint={requiredKeys.tts ? t.requiredRole : undefined}
           label={t.ttsProvider}
           options={TTS_PROVIDER_OPTIONS}
           value={ttsProvider}
@@ -107,7 +117,7 @@ export function SettingsProviderFields({
   );
 }
 
-function KeyStatusBadge({ status }: { status?: "verified" | "error" | "unconfigured" }) {
+function KeyStatusBadge({ status }: { status?: UserSettingsResponse["llm_status"] }) {
   if (status === "verified") {
     return (
       <span className="bg-success-bg text-success-text flex items-center gap-1 rounded-full px-2 py-0.5 text-xs">
@@ -152,6 +162,7 @@ function ProviderGroup({
   apiKey,
   onKeyChange,
   hasKey,
+  requiredHint,
   status,
   children,
 }: {
@@ -163,7 +174,8 @@ function ProviderGroup({
   apiKey: string;
   onKeyChange: (value: string) => void;
   hasKey: boolean;
-  status?: "verified" | "error" | "unconfigured";
+  requiredHint?: string;
+  status?: UserSettingsResponse["llm_status"];
   children?: ReactNode;
 }) {
   const selectId = `${idPrefix}-provider-select`;
@@ -171,11 +183,17 @@ function ProviderGroup({
 
   return (
     <div className="space-y-2">
-      <div className="mb-1 flex items-center justify-between">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
         <label htmlFor={selectId} className="text-text-muted block text-xs font-medium">
           {label}
         </label>
-        <KeyStatusBadge status={status} />
+        <span id={keyInputId + "-status"} aria-live="polite">
+          {apiKey.trim() ? (
+            <span className="text-text-muted text-xs">{t.pending}</span>
+          ) : (
+            <KeyStatusBadge status={status} />
+          )}
+        </span>
       </div>
       <div className="relative">
         <select
@@ -214,13 +232,26 @@ function ProviderGroup({
           </label>
         </div>
         <input
+          key={value}
           id={keyInputId}
+          autoComplete="off"
+          spellCheck={false}
+          required={!!requiredHint}
+          aria-describedby={keyInputId + "-status " + selectId + " " + keyInputId + "-hint"}
           type="password"
           value={apiKey}
           onChange={(event) => onKeyChange(event.target.value)}
-          placeholder={hasKey ? t.apiKeyConfiguredPlaceholder : t.apiKeyPlaceholder}
+          placeholder={
+            hasKey && !requiredHint ? t.apiKeyConfiguredPlaceholder : t.apiKeyPlaceholder
+          }
           className="border-control-border bg-surface focus:ring-accent disabled:bg-surface-alt disabled:text-text-muted min-h-[44px] w-full rounded-md border px-3 py-1.5 text-sm transition-colors outline-none focus:ring-2 disabled:cursor-not-allowed"
         />
+        <p
+          id={keyInputId + "-hint"}
+          className={requiredHint ? "text-text-muted mt-1 text-xs" : "sr-only"}
+        >
+          {requiredHint ?? (hasKey ? t.apiKeyConfiguredPlaceholder : t.apiKeyPlaceholder)}
+        </p>
       </div>
     </div>
   );

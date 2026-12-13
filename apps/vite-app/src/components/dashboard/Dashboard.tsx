@@ -1,12 +1,18 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
+import { createDashboardProgress, DashboardProgress } from "@/data/dashboard-progress";
 import { useConversationStore } from "@/store/conversation";
+import { isStartingConversationSession } from "@/store/conversationState";
 import { useAppStore } from "@/store/appStore";
+import { subscribeAuthSnapshot } from "@/lib/auth";
+import { captureAuthIdentity, isAuthIdentityCurrent } from "./activeSessions/shared";
 import { useAssessmentStore } from "@/store/assessment";
 import { RecommendedScenarios } from "./RecommendedScenarios";
+import { HistoryJournals } from "@/components/review/HistoryJournals";
 import { DailyProgress } from "./DailyProgress";
 import { WeeklyProgress } from "./WeeklyProgress";
 import { WeeklyGrammar } from "./WeeklyGrammar";
 import { SkillTree } from "@/components/shared/SkillTree";
+import { StartupRetry } from "./StartupRetry";
 import { ActiveSessions } from "./ActiveSessions";
 import { zhCN } from "@/i18n/zh-CN";
 
@@ -16,9 +22,27 @@ const tDocChat = zhCN.docChat;
 const tDashboard = zhCN.dashboard;
 
 /** Dashboard 视图：推荐场景 + 每日进度 + 技能树 */
-export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function Dashboard({
+  onOpenSettings,
+  progress,
+}: {
+  onOpenSettings: () => void;
+  progress?: ReturnType<typeof createDashboardProgress>;
+}) {
+  const scope = useMemo(() => progress ?? createDashboardProgress(), [progress]);
+  return (
+    <DashboardProgress.Provider value={scope}>
+      <DashboardContent onOpenSettings={onOpenSettings} />
+    </DashboardProgress.Provider>
+  );
+}
+
+function DashboardContent({ onOpenSettings }: { onOpenSettings: () => void }) {
   const knowledgeStates = useAssessmentStore((s) => s.knowledgeStates);
   const fetchKnowledgeStates = useAssessmentStore((s) => s.fetchKnowledgeStates);
+  const refreshPracticeSkills = useAssessmentStore((s) => s.refreshPracticeSkills);
+  const starting = useConversationStore(isStartingConversationSession);
+  const sessionGen = useConversationStore((s) => s.sessionGen);
   const error = useConversationStore((s) => s.error);
   const readinessIssue = useConversationStore((s) => s.readinessIssue);
   const readinessNotice = useConversationStore((s) => s.readinessNotice);
@@ -26,8 +50,37 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
   const recheckReadiness = useConversationStore((s) => s.recheckReadiness);
 
   useEffect(() => {
-    void fetchKnowledgeStates();
-  }, [fetchKnowledgeStates]);
+    if (starting) return;
+    let controller: AbortController | undefined;
+    let identity = captureAuthIdentity();
+    const read = () => {
+      const origin = identity;
+      if (!origin) return;
+      const current = () => {
+        const state = useAppStore.getState();
+        return (
+          state.appView === "dashboard" &&
+          state.sessionGen === sessionGen &&
+          !isStartingConversationSession(state) &&
+          isAuthIdentityCurrent(origin)
+        );
+      };
+      controller = new AbortController();
+      void fetchKnowledgeStates(current, controller.signal);
+    };
+    const unsubscribe = subscribeAuthSnapshot(() => {
+      if (identity && isAuthIdentityCurrent(identity)) return;
+      controller?.abort();
+      identity = captureAuthIdentity();
+      useAssessmentStore.setState({ knowledgeStates: [] });
+      read();
+    });
+    read();
+    return () => {
+      unsubscribe();
+      controller?.abort();
+    };
+  }, [fetchKnowledgeStates, sessionGen, starting]);
 
   return (
     <div className="journal-home">
@@ -39,7 +92,8 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
         <button
           type="button"
           onClick={onOpenSettings}
-          className="journal-home__settings"
+          disabled={starting}
+          className="journal-home__settings disabled:cursor-not-allowed disabled:opacity-50"
           title={zhCN.settings.title}
           aria-label={zhCN.settings.title}
         >
@@ -52,6 +106,27 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
           </svg>
         </button>
       </header>
+
+      {starting && (
+        <button
+          type="button"
+          data-testid="cancel-dashboard-startup"
+          className="bg-surface text-text-default border-border-soft fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-20 min-h-[44px] -translate-x-1/2 rounded-full border px-5 shadow-lg"
+          onClick={() => {
+            const state = useAppStore.getState();
+            if (
+              state.appView === "dashboard" &&
+              state.sessionGen === sessionGen &&
+              isStartingConversationSession(state)
+            ) {
+              state.goHome();
+            }
+          }}
+        >
+          {zhCN.activeSessions.cancelResume}
+          {recheckingReadiness ? zhCN.practiceReadiness.retry : tConv.startButton}
+        </button>
+      )}
 
       {/* Connection error feedback */}
       {error && !readinessIssue && (
@@ -74,6 +149,7 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
               <button
                 type="button"
                 onClick={onOpenSettings}
+                disabled={starting}
                 className="border-border-soft min-h-[44px] rounded-lg border px-4 py-2"
               >
                 {zhCN.practiceReadiness.openSettings}
@@ -96,6 +172,7 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
         </p>
       )}
 
+      <StartupRetry />
       {/* Recommended Scenarios */}
       <RecommendedScenarios />
 
@@ -140,10 +217,10 @@ export function Dashboard({ onOpenSettings }: { onOpenSettings: () => void }) {
         </button>
       </section>
 
-      {/* Daily Progress */}
-      <DailyProgress />
-
-      <WeeklyProgress />
+      <HistoryJournals refreshPracticeSkills={refreshPracticeSkills}>
+        <DailyProgress />
+        <WeeklyProgress />
+      </HistoryJournals>
 
       <WeeklyGrammar />
 

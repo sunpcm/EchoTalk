@@ -18,6 +18,8 @@ whenReady完成后及所有外部请求/状态提交前独立核验本意图仍�
 
 ## 4. 既有行为保持
 
+2026-12-12 增补。原生与 Web 共享[创建重试和取消约定](CROSS_PLATFORM_ARCHITECTURE.md#81-cp-02-创建请求幂等)。`cancel-start` 只处理明确的新建失败，受服务端签发窗口保护。生命周期取消和换账号继续禁止自动补发结束。
+
 start仍capabilities→disabled门禁→health→create→token，resume仍capabilities→active详情→health→token，后者不create/dispatch/lease。写前及每await后复验，包括set连接状态或保存sessionId的同步订阅通知后不得继续token。Token成功发布原子归属，旧token不能写回；已有end POST去重/reset代际、dispatch标记/failConnection不弱化。取消无ID时不伪称服务端已结束已在途create；不为本地取消新增end POST，不自动补偿未知服务端状态。
 
 ## 5. 最小时序验收

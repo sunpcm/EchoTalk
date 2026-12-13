@@ -2,9 +2,11 @@
 
 import enum
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from schemas.curriculum import CurriculumRecommendation
 from schemas.time import UtcDatetime
 
 
@@ -56,6 +58,7 @@ class GrammarErrorResponse(BaseModel):
     original: str
     corrected: str
     error_type: str
+    practice: CurriculumRecommendation | None = None
     source: str
     provider: str | None = None
     model_version: str | None = None
@@ -91,7 +94,21 @@ class KnowledgeStateResponse(BaseModel):
     skill_name: str
     skill_category: str
     p_mastery: float
+    correction_count: int | None = Field(default=None, ge=0)
+    practice_successes: int | None = Field(default=None, ge=0)
     updated_at: UtcDatetime
+
+
+class PracticeProgressResponse(BaseModel):
+    """学生有专项成功记录，但还没有该技能的 BKT 状态。"""
+
+    model_config = {"extra": "forbid"}
+
+    skill_id: str
+    skill_name: str
+    skill_category: Literal["grammar"]
+    correction_count: int = Field(ge=0)
+    practice_successes: int = Field(ge=1)
 
 
 class SkillResponse(BaseModel):

@@ -6,9 +6,6 @@
 import type { ActiveSessionsIdentity } from "@/data/use-active-sessions-query";
 import { arePrincipalsEqual, getAuthRevision, getAuthSnapshot } from "@/lib/auth";
 import type { LifecycleAdapter } from "@/platform";
-import { zhCN } from "@/i18n/zh-CN";
-
-const t = zhCN.activeSessions;
 
 /** 组件实例级的可变门禁；只由 useRef 持有，不触发渲染。 */
 export interface ActiveSessionsRuntime {
@@ -69,31 +66,4 @@ export function isLifecycleBlocked(runtime: ActiveSessionsRuntime): boolean {
   if (!adapter) return false;
   const snap = adapter.getSnapshot();
   return snap.visibility === "hidden" || snap.online === false;
-}
-
-export function resolveModeLabel(mode: string): string {
-  if (Object.prototype.hasOwnProperty.call(t.modes, mode)) {
-    const label = t.modes[mode as keyof typeof t.modes];
-    if (typeof label === "string" && label.length > 0) {
-      return label;
-    }
-  }
-  return t.unknownMode;
-}
-
-export function formatStartedAt(startedAt: string): string {
-  try {
-    const d = new Date(startedAt);
-    if (isNaN(d.getTime())) return startedAt;
-    return d.toLocaleString("zh-CN", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return startedAt;
-  }
 }

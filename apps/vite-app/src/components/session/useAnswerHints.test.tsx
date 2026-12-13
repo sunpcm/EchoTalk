@@ -1,8 +1,10 @@
 import React from "react";
+import { Room, RpcError } from "livekit-client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnswerRecommendations } from "./AnswerRecommendations";
 import { parseAnswerHints } from "./useAnswerHints";
+import { voiceZh } from "@/i18n/voice-zh";
 import { zhCN } from "@/i18n/zh-CN";
 
 const h = vi.hoisted(() => {
@@ -11,7 +13,7 @@ const h = vi.hoisted(() => {
   return {
     performRpc,
     localParticipant,
-    room: { localParticipant },
+    room: { localParticipant } as { localParticipant: typeof localParticipant } | Room,
     agent: { sid: "first-agent", identity: "paired-agent" },
     connection: "connected",
     state: "listening",
@@ -24,7 +26,7 @@ vi.mock("@livekit/components-react", () => ({
   useRoomContext: () => h.room,
   useConnectionState: () => h.connection,
   useVoiceAssistant: () => ({ agent: h.agent, state: h.state, agentTranscriptions: h.teacher }),
-  useLocalParticipant: () => ({ localParticipant: h.localParticipant }),
+  useLocalParticipant: () => ({ localParticipant: h.room.localParticipant }),
   useIsSpeaking: () => h.speaking,
   useTrackTranscription: () => ({ segments: h.student }),
 }));
@@ -59,6 +61,146 @@ describe("answer hints actual room RPC", () => {
     h.teacher = [segment("one", "Tell me about your favorite book")];
     h.student = [];
     h.speaking = false;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  const unavailable = (retryable: boolean, closing = false) =>
+    JSON.stringify({
+      turn_id: "one",
+      status: "unavailable",
+      hints: [],
+      retryable,
+      ...(closing ? { waiting_for_close: true } : {}),
+    });
+
+  it.each([false, true])(
+    "preserves the sole model retry after cleanup, retry succeeds=%s",
+    async (success) => {
+      vi.useFakeTimers();
+      h.performRpc
+        .mockResolvedValueOnce(unavailable(true, true))
+        .mockResolvedValueOnce(unavailable(true))
+        .mockResolvedValueOnce(success ? result("one") : unavailable(false));
+      const { rerender } = render(<AnswerRecommendations visible />);
+      await advance(0);
+      expect(screen.getByText(t.loading)).toBeVisible();
+      rerender(<AnswerRecommendations visible={false} />);
+      await advance(1000);
+      expect(h.performRpc).toHaveBeenCalledTimes(1);
+      rerender(<AnswerRecommendations visible />);
+      await advance(350);
+      expect(screen.getByText(t.unavailable)).toBeVisible();
+      await advance(60_000);
+      expect(h.performRpc).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole("button", { name: t.retry }));
+      await advance(0);
+      expect(screen.getByText(success ? "I usually read novels." : t.unavailable)).toBeVisible();
+      expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+      expect(h.performRpc).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("bounds cleanup polls and keeps the retry after manual readiness recovery", async () => {
+    vi.useFakeTimers();
+    h.performRpc.mockResolvedValue(unavailable(true, true));
+    render(<AnswerRecommendations visible />);
+    for (const ms of [0, 350, 700, 1400, 60_000]) await advance(ms);
+    expect(h.performRpc).toHaveBeenCalledTimes(4);
+    h.performRpc.mockResolvedValueOnce(unavailable(true)).mockResolvedValueOnce(unavailable(false));
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    await advance(0);
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    await advance(0);
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+    expect(h.performRpc).toHaveBeenCalledTimes(6);
+  });
+
+  it("recovers from a hung send even across close/reopen and ignores a late old result", async () => {
+    vi.useFakeTimers();
+    const old = deferred();
+    h.performRpc.mockReturnValueOnce(old.promise).mockResolvedValueOnce(result("one"));
+    const { rerender } = render(<AnswerRecommendations visible />);
+    await advance(0);
+    rerender(<AnswerRecommendations visible={false} />);
+    await advance(29_999);
+    rerender(<AnswerRecommendations visible />);
+    expect(screen.getByText(t.loading)).toBeVisible();
+    await advance(1);
+    expect(screen.getByText(voiceZh.transportError)).toBeVisible();
+    await advance(122_000);
+    expect(h.performRpc).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    await advance(0);
+    await act(async () => old.resolve(result("one", "ready", ["Late old result."])));
+    expect(screen.getByText("I usually read novels.")).toBeVisible();
+    expect(screen.queryByText("Late old result.")).toBeNull();
+    expect(h.performRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears a hung request on SID change and unmount without new calls for a stale caption", async () => {
+    vi.useFakeTimers();
+    const old = deferred();
+    h.performRpc.mockReturnValueOnce(old.promise).mockReturnValueOnce(deferred().promise);
+    const { rerender, unmount } = render(<AnswerRecommendations visible />);
+    await advance(0);
+    h.agent = { ...h.agent, sid: "replacement" };
+    rerender(<AnswerRecommendations visible />);
+    await advance(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(screen.getByText(t.waiting)).toBeVisible();
+    expect(h.performRpc).toHaveBeenCalledTimes(1);
+    h.teacher = [segment("two", "How are you?")];
+    rerender(<AnswerRecommendations visible />);
+    await advance(0);
+    await act(async () => old.resolve(result("one")));
+    expect(screen.getByText(t.loading)).toBeVisible();
+    expect(h.performRpc).toHaveBeenCalledTimes(2);
+    unmount();
+    await advance(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("handles the installed SDK rejecting sendDataPacket without patching the real participant", async () => {
+    vi.useFakeTimers();
+    const room = new Room();
+    h.room = room;
+    const local = room.localParticipant;
+    const original = local.performRpc;
+    const publish = Reflect.get(local, "publishRpcRequest");
+    const send = vi
+      .spyOn(room.engine, "sendDataPacket")
+      .mockRejectedValueOnce(new Error("private send failure"))
+      .mockResolvedValueOnce(undefined);
+    const { unmount } = render(<AnswerRecommendations visible />);
+    await advance(0);
+    expect(screen.getByText(voiceZh.transportError)).toBeVisible();
+    expect(screen.queryByText("private send failure")).toBeNull();
+    await advance(122_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(local.performRpc).toBe(original);
+    expect(Reflect.get(local, "publishRpcRequest")).toBe(publish);
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    await advance(0);
+    const packet = send.mock.calls[1][0].value;
+    if (packet.case !== "rpcRequest") throw new Error("Expected RPC request");
+    const id = packet.value.id;
+    act(() => {
+      Reflect.get(local, "handleIncomingRpcAck").call(local, id);
+      Reflect.get(local, "handleIncomingRpcResponse").call(local, id, result("one"), null);
+    });
+    await advance(0);
+    expect(screen.getByText("I usually read novels.")).toBeVisible();
+    expect(send).toHaveBeenCalledTimes(2);
+    unmount();
   });
 
   it("only requests when visible, uses paired identity and exact final caption, caches on collapse", async () => {
@@ -151,6 +293,75 @@ describe("answer hints actual room RPC", () => {
     expect(screen.queryByText("I usually read novels.")).not.toBeInTheDocument();
   });
 
+  it("allows only one manual retry after a model failure, even across close/reopen", async () => {
+    h.performRpc.mockResolvedValue(result("one", "unavailable"));
+    const { rerender } = render(<AnswerRecommendations visible />);
+    fireEvent.click(await screen.findByRole("button", { name: t.retry }));
+    expect(await screen.findByText(t.unavailable)).toBeVisible();
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+    rerender(<AnswerRecommendations visible={false} />);
+    rerender(<AnswerRecommendations visible />);
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+    expect(h.performRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("honors a terminal server reply after a missed RPC result", async () => {
+    h.performRpc
+      .mockRejectedValueOnce(new RpcError(RpcError.ErrorCode.RESPONSE_TIMEOUT, "lost reply"))
+      .mockResolvedValueOnce(
+        JSON.stringify({ turn_id: "one", status: "unavailable", hints: [], retryable: false }),
+      );
+    render(<AnswerRecommendations visible />);
+    expect(await screen.findByText(voiceZh.transportError)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    expect(await screen.findByText(t.unavailable)).toBeVisible();
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+    expect(h.performRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows a bounded extra transport attempt without spending the model retry", async () => {
+    h.performRpc
+      .mockRejectedValueOnce(new RpcError(RpcError.ErrorCode.SEND_FAILED, "offline"))
+      .mockResolvedValueOnce(
+        JSON.stringify({ turn_id: "one", status: "unavailable", hints: [], retryable: true }),
+      )
+      .mockResolvedValueOnce(result("one"));
+    render(<AnswerRecommendations visible />);
+    expect(await screen.findByText(voiceZh.transportError)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    expect(await screen.findByText(t.unavailable)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    expect(await screen.findByText("I usually read novels.")).toBeVisible();
+    expect(h.performRpc).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds repeated transport failures and does not retry malformed replies", async () => {
+    h.performRpc.mockRejectedValue(new RpcError(RpcError.ErrorCode.CONNECTION_TIMEOUT, "offline"));
+    const { rerender } = render(<AnswerRecommendations visible />);
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(await screen.findByRole("button", { name: t.retry }));
+    }
+    expect(await screen.findByText(voiceZh.transportError)).toBeVisible();
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+    expect(h.performRpc).toHaveBeenCalledTimes(3);
+    h.teacher = [segment("two", "What else?")];
+    h.performRpc.mockResolvedValueOnce("{");
+    rerender(<AnswerRecommendations visible />);
+    expect(await screen.findByText(t.unavailable)).toBeVisible();
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+  });
+
+  it("does not offer a retry for unsupported RPC or show error payloads", async () => {
+    h.performRpc.mockRejectedValue(
+      new RpcError(RpcError.ErrorCode.UNSUPPORTED_METHOD, "private detail"),
+    );
+    render(<AnswerRecommendations visible />);
+    expect(await screen.findByText(t.unavailable)).toBeVisible();
+    expect(screen.queryByRole("button", { name: t.retry })).toBeNull();
+    expect(screen.queryByText("private detail")).toBeNull();
+    expect(h.performRpc).toHaveBeenCalledTimes(1);
+  });
+
   it("bounds pending polls and does not poll while hidden", async () => {
     h.performRpc.mockResolvedValue(result("one", "pending"));
     const { rerender } = render(<AnswerRecommendations visible />);
@@ -186,6 +397,22 @@ describe("RPC response validation", () => {
       result("one", "none", ["surprise"]),
       result("one", "ready", ["a", "b", "c", "d"]),
       result("one", "unexpected"),
+      JSON.stringify({
+        turn_id: "one",
+        status: "unavailable",
+        hints: [],
+        retryable: false,
+        waiting_for_close: true,
+      }),
+      JSON.stringify({
+        turn_id: "one",
+        status: "unavailable",
+        hints: [],
+        retryable: true,
+        waiting_for_close: "yes",
+      }),
+      JSON.stringify({ turn_id: "one", status: "unavailable", hints: [], retryable: "yes" }),
+      JSON.stringify({ turn_id: "one", status: "none", hints: [], retryable: true }),
       "{",
     ])
       expect(() => parseAnswerHints(payload, "one")).toThrow();

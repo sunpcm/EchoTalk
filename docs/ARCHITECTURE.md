@@ -4,6 +4,12 @@
 > 事务边界。主线、合入与验收进度统一见 [TODO](../TODO.md)；本文不维护第二套进度。
 > 代码存在、自动化通过、真实外部服务和设备验收是不同证据，不能互相替代。
 
+## 2026-12-12 接口与事务更新
+
+- [启动和恢复](CROSS_PLATFORM_ARCHITECTURE.md#81-cp-02-创建请求幂等)共享前台、网络、身份与代际检查。创建幂等性归 API，重试意图只在客户端内存中短期保存。签发与取消在同一会话锁下决策。文字对话在模型返回后再验状态并成对写入。
+- [设置服务](verification/cross-platform/RF-10-SETTINGS-SERVICE.md)集中处理凭据归属、版本和加密，路由负责事务。模型校验仍占用当前账号锁。先观察同账号写入等待和冲突，再决定是否采用锁外校验与锁内版本复核。
+- [专项与手记](VOICE_PRESETS_AND_PRACTICE.md#开始回看和下一练)复用只读目录、原会后结果和学习事件。学习事件是知识更新的唯一生产入口。分析队列的 `queue_snapshot` 包括延迟重试，目标队列另计。先观察实际积压及最老等待时间，未引入新队列或额外存储。
+
 ## 1. 架构结论
 
 EchoTalk 以 Vite React 为唯一产品 UI，FastAPI 承载业务 API，LiveKit 负责实时房间，
@@ -95,6 +101,8 @@ audience、JWKS 校验在 [`auth.py`](../backend/auth.py)，用户映射在
 
 Agent 通过房间名中的会话 ID 读取设置与 DocTalk 上下文，根据 `is_custom_mode` 选用系统 Provider 或
 用户 BYOK；自定义轨初始化失败通过 `agent_error` 通知客户端并断开，不静默换用系统密钥。
+自备密钥可选择[单平台通话或高级组合](./VOICE_PRESETS_AND_PRACTICE.md)。单平台在 Agent 初始化时解密一次，
+识别、对话、回答提示和合成都使用同一平台。会后评估仍使用服务端独立配置。
 `livekit_agent.agent.EchoTalkAgent` 在用户轮次完成时做情绪分析，再选择 Prompt；转录进入
 `TranscriptSink`，由 [`transcript_service.py`](../backend/services/transcript_service.py) 独立持久化。
 普通持久化失败与最终不可恢复的 sink 故障不同：生产编排器将 `on_failure` 接到安全错误通知并终止会话；
@@ -146,7 +154,8 @@ LiveKit 是房间和媒体的实时运行时，不保存 EchoTalk 的业务成�
 `analysis_completed` 和可映射观察，按新插入的真实观察更新 `bkt-v1`。最后置 Job 为 `succeeded`，
 以上数据库写入共同提交或回滚。
 
-某个非合成语法观察若映射不到技能，只进入 `unmapped` 计数并跳过观察，不改写调用方向。新调用保留
+Worker 领分析任务前检查内置技能。写账事务锁定本批技能，缺少涉及的内置项时整批回滚。
+未注册的扩展标签只进入 `unmapped` 计数并跳过观察，不改写调用方向。新调用保留
 `evaluated/current_invocation`；复用持久化行可能是 `not_called/persisted_rows`。disabled 是不调用
 Provider 的独立事实，不同于已有结果复用。合成事件可进入账本，但不得读取、创建或修改真实知识状态。
 `evaluated` 且零错误表示评估成功，但不新增“答对”观察；精确规则见 B2 契约。
@@ -236,8 +245,8 @@ sequenceDiagram
   C->>A: POST /sessions/{id}/end
   A->>D: completed + AnalysisJob + 可选 GoalRun（同一事务）
   A-->>C: 结束响应
-  W->>D: 同一短事务恢复 stale，分别 claim AnalysisJob / GoalRun
-  D-->>W: 两类 running 领取共同提交
+  W->>D: 本轮以分析为先，核对技能并恢复、领取分析任务
+  D-->>W: 单独提交 AnalysisJob 领取
   alt Analysis Job 成功
     W->>D: 执行事务：shared barrier + Job FOR UPDATE
     W->>P: await 发音/语法请求（SQL 事务跨越此调用）
@@ -250,13 +259,14 @@ sequenceDiagram
     W->>D: 回滚执行事务，不记录普通异常
     W->>D: 已提交 running 等待 stale recovery
   end
-  opt Worker 仍运行且已独立领取 GoalRun
-    W->>D: GoalRun 自己的执行事务；取消/停机留待 stale recovery
+  opt Worker 仍运行
+    W->>D: 另开事务恢复并领取 GoalRun，单独提交
+    W->>D: 另开执行事务，取消或停机留待超时恢复
   end
 ```
 
-两类队列在同一领取事务中分别 claim，也可在不同轮次取得，单个 Analysis Job 并不保证同时存在
-Goal Run。失败最多
+上图以分析先执行为例。每轮交替选择先处理的队列，各自只在即将执行时领取。单个 Analysis Job 可以没有
+Goal Run。可重试失败最多
 尝试 3 次，重试间隔依次有上限；stale running 会被恢复为 pending，已耗尽则失败。手工重试
 复用同一 Job，不创建新分析身份，也不提供成功后的重新分析。`CancelledError` 回滚执行事务，不进入
 普通异常写入；已提交的 `running` 等待 stale 恢复。普通失败或超时在执行回滚后另事务写稳定错误码、

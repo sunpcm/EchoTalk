@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from models.analysis import AnalysisJob, AnalysisJobStatus
 from models.exercise import GrammarError, PronunciationAssessment
-from models.knowledge import KnowledgeState, Skill
+from models.knowledge import KnowledgeState
 from models.learning_event import LearningEvent
 from models.session import (
     Session,
@@ -19,6 +19,7 @@ from models.session import (
     TranscriptRole,
 )
 from models.user import User
+from seed_reference_data import seed_skills
 from services.analysis_jobs import (
     MAX_ATTEMPTS,
     InvalidAnalysisTransition,
@@ -196,18 +197,7 @@ async def postgres_job():
                 timestamp_ms=1,
             )
         )
-        for skill_id, skill_name in (
-            ("th_sounds", "TH sounds"),
-            ("consonant_clusters", "Consonant clusters"),
-        ):
-            if await db.get(Skill, skill_id) is None:
-                db.add(
-                    Skill(
-                        id=skill_id,
-                        name=skill_name,
-                        category="pronunciation",
-                    )
-                )
+        await seed_skills(db)
     await open_learning_event_gate(
         session_factory,
         revision="test-fixture-analysis-jobs",

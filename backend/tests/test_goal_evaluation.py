@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -720,67 +721,123 @@ async def test_execute_writes_terminal_results_atomically(eval_pg: EvalHarness) 
 
 
 @pytest.mark.asyncio
-async def test_v2_runs_use_version_guard_without_rewriting_v1_history(
-    eval_pg: EvalHarness, monkeypatch
+@pytest.mark.parametrize(
+    ("producer", "worker", "expected"),
+    [
+        ("v1", "v3", "not_assessed"),
+        ("v2", "v3", "not_assessed"),
+        ("v3", "v2", "not_assessed"),
+        ("v3", "v3", "achieved"),
+    ],
+)
+async def test_evaluator_version_guard_during_upgrade_and_rollback(
+    monkeypatch, producer, worker, expected
+):
+    service = _service_api()
+    model = _model_api()
+    monkeypatch.setattr(
+        service.goal_rules, "EVALUATOR_VERSION", f"deterministic-goal-{worker}"
+    )
+    run = model.GoalRun(
+        id=uuid.uuid4(),
+        status=model.GoalRunStatus.running,
+        evaluator_version=f"deterministic-goal-{producer}",
+        evidence=[{"transcript_id": "7"}],
+    )
+    db = MagicMock(spec=AsyncSession)
+    db.execute.return_value = MagicMock()
+    db.execute.return_value.scalar_one_or_none.return_value = run
+    goals = [_pilot_goal(slug) for slug in GOAL_SLUGS]
+    snapshot = MagicMock(material_version=1)
+    monkeypatch.setattr(service, "acquire_shared_lifecycle_barrier", AsyncMock())
+    monkeypatch.setattr(
+        service, "_snapshot_and_goals", AsyncMock(return_value=(snapshot, goals))
+    )
+    evidence = AsyncMock(
+        return_value=[
+            "My name is Anna and I am a product manager.",
+            "What do you do for work?",
+        ]
+    )
+    monkeypatch.setattr(service, "_load_evidence", evidence)
+    await service.execute_claimed_goal_run(run.id, db)
+    if producer == worker:
+        evidence.assert_awaited_once()
+    else:
+        evidence.assert_not_awaited()
+    assert run.status == model.GoalRunStatus.succeeded
+    assert run.evaluator_version == f"deterministic-goal-{producer}"
+    assert run.evidence == [{"transcript_id": "7"}]
+    assert [
+        (call.args[0].goal_id, call.args[0].result) for call in db.add.call_args_list
+    ] == [(goal.goal_id, model.GoalResult(expected)) for goal in goals]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old_version", ["deterministic-goal-v1", "deterministic-goal-v2"]
+)
+async def test_v3_runs_use_version_guard_without_rewriting_history(
+    eval_pg: EvalHarness, monkeypatch, old_version
 ) -> None:
     service = _service_api()
     model = _model_api()
     rules = _require_module("services.goal_rules")
 
-    _user_id, _session_id, v2_run = await _bootstrap_run(
+    _user_id, _session_id, v3_run = await _bootstrap_run(
         eval_pg,
         utterances=[
             "My name is Anna and I am a product manager.",
             "What do you do for work?",
         ],
     )
-    assert v2_run is not None
-    assert rules.EVALUATOR_VERSION == "deterministic-goal-v2"
-    assert v2_run.evaluator_version == "deterministic-goal-v2"
+    assert v3_run is not None
+    assert rules.EVALUATOR_VERSION == "deterministic-goal-v3"
+    assert v3_run.evaluator_version == "deterministic-goal-v3"
     async with eval_pg.factory() as db, db.begin():
         claimed = await service.claim_next_goal_run(db)
-        assert claimed == v2_run.id
-        await service.execute_claimed_goal_run(v2_run.id, db)
+        assert claimed == v3_run.id
+        await service.execute_claimed_goal_run(v3_run.id, db)
 
     with monkeypatch.context() as version_override:
         version_override.setattr(
             rules,
             "EVALUATOR_VERSION",
-            "deterministic-goal-v1",
+            old_version,
         )
-        _user_id, _session_id, pending_v1_run = await _bootstrap_run(
+        _user_id, _session_id, pending_old_run = await _bootstrap_run(
             eval_pg,
             utterances=["My name is Anna and I am a product manager."],
         )
-    assert pending_v1_run is not None
-    assert rules.EVALUATOR_VERSION == "deterministic-goal-v2"
-    assert pending_v1_run.evaluator_version == "deterministic-goal-v1"
+    assert pending_old_run is not None
+    assert rules.EVALUATOR_VERSION == "deterministic-goal-v3"
+    assert pending_old_run.evaluator_version == old_version
     async with eval_pg.factory() as db, db.begin():
-        pending_v1 = await db.get(model.GoalRun, pending_v1_run.id)
-        pending_v1_evidence = [dict(item) for item in pending_v1.evidence]
+        pending_old = await db.get(model.GoalRun, pending_old_run.id)
+        pending_old_evidence = [dict(item) for item in pending_old.evidence]
 
     async with eval_pg.factory() as db, db.begin():
         claimed = await service.claim_next_goal_run(db)
-        assert claimed == pending_v1_run.id
-        await service.execute_claimed_goal_run(pending_v1_run.id, db)
+        assert claimed == pending_old_run.id
+        await service.execute_claimed_goal_run(pending_old_run.id, db)
 
     async with eval_pg.factory() as db:
-        pending_v1 = await db.get(model.GoalRun, pending_v1_run.id)
-        pending_v1_results = (
+        pending_old = await db.get(model.GoalRun, pending_old_run.id)
+        pending_old_results = (
             (
                 await db.execute(
                     select(model.GoalEvaluationResult).where(
-                        model.GoalEvaluationResult.run_id == pending_v1_run.id
+                        model.GoalEvaluationResult.run_id == pending_old_run.id
                     )
                 )
             )
             .scalars()
             .all()
         )
-        assert pending_v1.status.value == "succeeded"
-        assert pending_v1.evaluator_version == "deterministic-goal-v1"
-        assert pending_v1.evidence == pending_v1_evidence
-        assert {result.result.value for result in pending_v1_results} == {
+        assert pending_old.status.value == "succeeded"
+        assert pending_old.evaluator_version == old_version
+        assert pending_old.evidence == pending_old_evidence
+        assert {result.result.value for result in pending_old_results} == {
             "not_assessed"
         }
 
@@ -788,37 +845,37 @@ async def test_v2_runs_use_version_guard_without_rewriting_v1_history(
         version_override.setattr(
             rules,
             "EVALUATOR_VERSION",
-            "deterministic-goal-v1",
+            old_version,
         )
-        _user_id, _session_id, successful_v1_run = await _bootstrap_run(
+        _user_id, _session_id, successful_old_run = await _bootstrap_run(
             eval_pg,
             utterances=[
                 "My name is Anna and I am a product manager.",
                 "What do you do for work?",
             ],
         )
-    assert successful_v1_run is not None
-    assert successful_v1_run.evaluator_version == "deterministic-goal-v1"
+    assert successful_old_run is not None
+    assert successful_old_run.evaluator_version == old_version
     with monkeypatch.context() as version_override:
         version_override.setattr(
             rules,
             "EVALUATOR_VERSION",
-            "deterministic-goal-v1",
+            old_version,
         )
         async with eval_pg.factory() as db, db.begin():
             claimed = await service.claim_next_goal_run(db)
-            assert claimed == successful_v1_run.id
-            await service.execute_claimed_goal_run(successful_v1_run.id, db)
-    assert rules.EVALUATOR_VERSION == "deterministic-goal-v2"
+            assert claimed == successful_old_run.id
+            await service.execute_claimed_goal_run(successful_old_run.id, db)
+    assert rules.EVALUATOR_VERSION == "deterministic-goal-v3"
 
     async with eval_pg.factory() as db:
-        successful_v1 = await db.get(model.GoalRun, successful_v1_run.id)
-        successful_v1_evidence = [dict(item) for item in successful_v1.evidence]
+        successful_old = await db.get(model.GoalRun, successful_old_run.id)
+        successful_old_evidence = [dict(item) for item in successful_old.evidence]
         before = (
             (
                 await db.execute(
                     select(model.GoalEvaluationResult).where(
-                        model.GoalEvaluationResult.run_id == successful_v1_run.id
+                        model.GoalEvaluationResult.run_id == successful_old_run.id
                     )
                 )
             )
@@ -826,27 +883,27 @@ async def test_v2_runs_use_version_guard_without_rewriting_v1_history(
             .all()
         )
         before_results = {(result.goal_id, result.result.value) for result in before}
-        assert successful_v1.status.value == "succeeded"
-        assert successful_v1.evaluator_version == "deterministic-goal-v1"
+        assert successful_old.status.value == "succeeded"
+        assert successful_old.evaluator_version == old_version
 
-    await service.process_goal_run(successful_v1_run.id, eval_pg.factory)
+    await service.process_goal_run(successful_old_run.id, eval_pg.factory)
 
     async with eval_pg.factory() as db:
-        successful_v1 = await db.get(model.GoalRun, successful_v1_run.id)
+        successful_old = await db.get(model.GoalRun, successful_old_run.id)
         after = (
             (
                 await db.execute(
                     select(model.GoalEvaluationResult).where(
-                        model.GoalEvaluationResult.run_id == successful_v1_run.id
+                        model.GoalEvaluationResult.run_id == successful_old_run.id
                     )
                 )
             )
             .scalars()
             .all()
         )
-        assert successful_v1.status.value == "succeeded"
-        assert successful_v1.evaluator_version == "deterministic-goal-v1"
-        assert successful_v1.evidence == successful_v1_evidence
+        assert successful_old.status.value == "succeeded"
+        assert successful_old.evaluator_version == old_version
+        assert successful_old.evidence == successful_old_evidence
         assert (
             {(result.goal_id, result.result.value) for result in after}
             == before_results
@@ -1068,6 +1125,11 @@ async def test_worker_fair_poll_drains_one_goal_and_one_analysis(monkeypatch) ->
     stop = asyncio.Event()
     done = asyncio.Event()
 
+    async def skills_ready(_db):
+        return frozenset()
+
+    monkeypatch.setattr(worker, "missing_skill_ids", skills_ready)
+
     async def recover_analysis(_db):
         return 0
 
@@ -1105,7 +1167,9 @@ async def test_worker_fair_poll_drains_one_goal_and_one_analysis(monkeypatch) ->
     monkeypatch.setattr(worker, "claim_next_goal_run", claim_goal)
     monkeypatch.setattr(worker, "process_goal_run", process_goal)
 
-    task = asyncio.create_task(worker.run_forever(stop, poll_seconds=0.01))
+    task = asyncio.create_task(
+        worker.run_forever(stop, session_factory=AsyncSession, poll_seconds=0.01)
+    )
     try:
         await asyncio.wait_for(done.wait(), 2)
     finally:
@@ -1122,6 +1186,7 @@ async def test_worker_fair_poll_drains_one_goal_and_one_analysis(monkeypatch) ->
 async def test_postgres_worker_isolates_analysis_failure_from_goal(
     eval_pg: EvalHarness, monkeypatch
 ) -> None:
+    from seed_reference_data import seed_skills
     from tests.learning_event_gate_helper import open_learning_event_gate
 
     model = _model_api()
@@ -1138,6 +1203,7 @@ async def test_postgres_worker_isolates_analysis_failure_from_goal(
 
     job_id = uuid.uuid4()
     async with eval_pg.factory() as db, db.begin():
+        await seed_skills(db)
         db.add(
             AnalysisJob(
                 id=job_id, session_id=session_id, status=AnalysisJobStatus.pending

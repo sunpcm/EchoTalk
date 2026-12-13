@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from database import get_db
 from main import app
 from models.user import LLMProvider, STTProvider, SubscriptionTier, TTSProvider
-from utils.crypto import DecryptedCredential, EncryptedCredential
+from utils.crypto import EncryptedCredential
 
 
 class MockUser:
@@ -91,7 +91,7 @@ async def test_non_sensitive_update_does_not_decrypt_corrupted_keys(
 
     # 如果调用了解密，抛出解密损坏异常
     with patch(
-        "routers.user.decrypt_api_key",
+        "services.user_settings_service.decrypt_api_key",
         side_effect=ValueError("Corrupted key payload"),
     ) as mock_decrypt:
         async with AsyncClient(
@@ -131,7 +131,7 @@ async def test_empty_update_does_not_decrypt_or_validate(mock_db_with_settings):
     app.dependency_overrides[get_db] = lambda: mock_db
 
     with (
-        patch("routers.user.decrypt_api_key") as mock_decrypt,
+        patch("services.user_settings_service.decrypt_api_key") as mock_decrypt,
         patch(
             "routers.user.ProviderValidationService.validate_stt_key",
             new_callable=AsyncMock,
@@ -164,7 +164,7 @@ async def test_same_provider_resubmission_does_not_decrypt_or_revalidate(
     app.dependency_overrides[get_db] = lambda: mock_db
 
     with (
-        patch("routers.user.decrypt_api_key") as mock_decrypt,
+        patch("services.user_settings_service.decrypt_api_key") as mock_decrypt,
         patch(
             "routers.user.ProviderValidationService.validate_stt_key",
             new_callable=AsyncMock,
@@ -210,7 +210,7 @@ async def test_explicit_new_key_does_not_decrypt_own_or_other_roles_old_keys(
 
     with (
         patch(
-            "routers.user.decrypt_api_key",
+            "services.user_settings_service.decrypt_api_key",
             side_effect=ValueError("Should never decrypt"),
         ) as mock_decrypt,
         patch(
@@ -251,99 +251,74 @@ async def test_explicit_new_key_does_not_decrypt_own_or_other_roles_old_keys(
 
 
 @pytest.mark.asyncio
-async def test_provider_change_without_new_key_decrypts_only_that_role(
-    mock_db_with_settings,
+@pytest.mark.parametrize(
+    "old,new", [("siliconflow", "openrouter"), ("openrouter", "siliconflow")]
+)
+@pytest.mark.parametrize("missing", [True, False])
+async def test_provider_change_requires_explicit_key_before_any_io(
+    mock_db_with_settings, old, new, missing, monkeypatch
 ):
-    """切换 provider 但未给 key 时，仅需沿用旧 key 的该 role 解密一次，其他 role 零解密。"""
-    mock_db, _, mock_settings = mock_db_with_settings(
+    db, _, row = mock_db_with_settings(
         settings_kwargs={
-            "stt_provider": STTProvider.deepgram,
-            "encrypted_stt_key": "corrupted_stt_ciphertext",
-            "llm_provider": LLMProvider.siliconflow,
-            "encrypted_llm_key": "old_llm_ciphertext",
-            "llm_key_version": "v1",
-            "tts_provider": TTSProvider.cartesia,
-            "encrypted_tts_key": "corrupted_tts_ciphertext",
-            "stt_is_valid": True,
+            "llm_provider": LLMProvider(old),
+            "encrypted_llm_key": "old-cipher",
+            "llm_key_version": "unreadable",
             "llm_is_valid": True,
-            "tts_is_valid": True,
+            "llm_model": "old-model",
+            "stt_provider": STTProvider.deepgram,
         }
     )
-    app.dependency_overrides[get_db] = lambda: mock_db
-
-    # 模拟仅 llm 密文解密成功且触发轮换
-    def fake_decrypt(ciphertext, key_version):
-        if ciphertext == "old_llm_ciphertext":
-            return DecryptedCredential("decrypted-llm-secret", needs_rotation=True)
-        raise ValueError(f"Unexpected decrypt call for {ciphertext}")
-
+    before = vars(row).copy()
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    body = {
+        "llm_provider": new,
+        "theme": "dark",
+        "is_custom_mode": True,
+        "voice_preset": "custom",
+        "voice_revision": 0,
+    }
+    if missing:
+        # Even the unrelated, otherwise valid STT update must not start.
+        body["stt_key"] = "unrelated"
+    else:
+        body["llm_key"] = "fresh"
     with (
-        patch("routers.user.decrypt_api_key", side_effect=fake_decrypt) as mock_decrypt,
+        patch(
+            "services.user_settings_service.decrypt_api_key", side_effect=AssertionError
+        ) as decrypt,
         patch(
             "routers.user.encrypt_api_key",
-            return_value=EncryptedCredential("rotated_llm_ciphertext", "active-v2"),
-        ) as mock_encrypt,
+            return_value=EncryptedCredential("new-cipher", "v2"),
+        ) as encrypt,
         patch(
-            "routers.user.ProviderValidationService.validate_llm_key",
-            new_callable=AsyncMock,
-            return_value=True,
-        ) as mock_val_llm,
+            "routers.user.ProviderValidationService.validate_parallel",
+            return_value={"llm": True},
+        ) as validate,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
-            response = await client.put(
-                "/api/user/settings",
-                json={"llm_provider": "openrouter"},
-            )
+            response = await client.put("/api/user/settings", json=body)
 
-    assert response.status_code == 200
-    data = response.json()
-    assert data["llm_provider"] == "openrouter"
-    assert data["llm_status"] == "verified"
-    # stt 和 tts 未被触碰，保持原 valid
-    assert data["stt_status"] == "verified"
-    assert data["tts_status"] == "verified"
-
-    # 断言 decrypt 仅调用了 llm 密文一次
-    mock_decrypt.assert_called_once_with("old_llm_ciphertext", "v1")
-    # 断言 rotate 写入了 active key
-    mock_encrypt.assert_called_once_with("decrypted-llm-secret")
-    assert mock_settings.encrypted_llm_key == "rotated_llm_ciphertext"
-    # 断言 validate_llm_key 使用了新 provider 和旧解密 key
-    mock_val_llm.assert_called_once_with("openrouter", "decrypted-llm-secret")
-
-    app.dependency_overrides = {}
-
-
-@pytest.mark.asyncio
-async def test_provider_change_fails_if_required_old_key_cannot_be_decrypted(
-    mock_db_with_settings,
-):
-    """当某 role 变更 provider 需要沿用旧 key 时，如果该 role 旧密文解密失败，异常不被吞掉。"""
-    mock_db, _, _ = mock_db_with_settings(
-        settings_kwargs={
-            "llm_provider": LLMProvider.siliconflow,
-            "encrypted_llm_key": "bad_ciphertext",
-            "llm_key_version": "unknown-version",
+    decrypt.assert_not_called()
+    if missing:
+        assert response.status_code == 422
+        assert response.json()["detail"] == {
+            "code": "provider_key_validation_failed",
+            "providers": {"llm": "missing_key"},
         }
-    )
-    app.dependency_overrides[get_db] = lambda: mock_db
-
-    with patch(
-        "routers.user.decrypt_api_key",
-        side_effect=ValueError("未知的凭据加密密钥版本: unknown-version"),
-    ):
-        with pytest.raises(ValueError, match="未知的凭据加密密钥版本"):
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://test"
-            ) as client:
-                await client.put(
-                    "/api/user/settings",
-                    json={"llm_provider": "openrouter"},
-                )
-
-    app.dependency_overrides = {}
+        assert vars(row) == before
+        validate.assert_not_called()
+        encrypt.assert_not_called()
+        db.flush.assert_not_awaited()
+    else:
+        assert response.status_code == 200
+        validate.assert_awaited_once_with([("llm", new, "fresh")])
+        encrypt.assert_called_once_with("fresh")
+        assert row.llm_provider == LLMProvider(new)
+        assert row.llm_model is None
+        assert row.llm_is_valid is True
+        assert (row.encrypted_llm_key, row.llm_key_version) == ("new-cipher", "v2")
 
 
 @pytest.mark.asyncio
@@ -401,6 +376,10 @@ async def test_validation_failure_ordering_and_shape_preserved(
                 "/api/user/settings",
                 json={
                     "stt_key": "stt-k",
+                    "is_custom_mode": True,
+                    "voice_preset": "custom",
+                    "voice_revision": 0,
+                    "llm_provider": "siliconflow",
                     "llm_key": "llm-k",
                     "tts_key": "tts-k",
                 },

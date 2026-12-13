@@ -50,7 +50,7 @@ describe("useSettingsForm provider metadata defaults", () => {
     const updateSettings = vi.fn(async () => ({ success: true }));
     const initialProps: SettingsProps = { settings: null };
     const { result, rerender } = renderHook(
-      ({ settings }: SettingsProps) => useSettingsForm({ open: false, settings, updateSettings }),
+      ({ settings }: SettingsProps) => useSettingsForm({ open: true, settings, updateSettings }),
       { initialProps },
     );
 

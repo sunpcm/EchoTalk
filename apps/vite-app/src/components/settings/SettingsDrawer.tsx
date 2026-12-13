@@ -3,10 +3,11 @@
  * 负责 store 接线、打开时加载和行为模块组装。
  */
 
-import { useEffect } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useSettingsStore } from "@/store/settings";
 import { zhCN } from "@/i18n/zh-CN";
 import { getAuthMode } from "@/lib/auth";
+import { SettingsVoicePlan } from "./SettingsVoicePlan";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsProviderFields } from "./SettingsProviderFields";
 import { SettingsDiagnostics } from "./SettingsDiagnostics";
@@ -26,6 +27,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
     settingsHydrationRevision,
     loading,
     saving,
+    voiceReloadReason,
     error,
     fetchSettings,
     updateSettings,
@@ -33,10 +35,9 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
   const theme = useSettingsStore((state) => state.theme);
   const setTheme = useSettingsStore((state) => state.setTheme);
 
-  // 该 hook 必须在 open=false 时保持挂载，以保留既有草稿语义。
   const form = useSettingsForm({
     open,
-    settings,
+    settings: voiceReloadReason ? null : settings,
     settingsHydrationRevision,
     updateSettings,
   });
@@ -49,11 +50,23 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
     handleCancel,
   } = useSettingsDialog({ open, onClose });
 
-  useEffect(() => {
-    if (open) {
+  // 每次打开只刷新一次。若正在保存，等 PUT 返回或超时后再读，禁止并行读旧值。
+  const refreshOnOpen = useRef(true);
+  useLayoutEffect(() => {
+    if (!open) {
+      refreshOnOpen.current = true;
+    } else if (refreshOnOpen.current && !saving) {
+      refreshOnOpen.current = false;
       void fetchSettings();
     }
-  }, [fetchSettings, open]);
+  }, [fetchSettings, open, saving]);
+
+  const reloadMessage =
+    voiceReloadReason === "conflict"
+      ? t.voiceConflict
+      : voiceReloadReason === "unknown"
+        ? t.voiceUnknown
+        : t.loadError;
 
   if (!open) return null;
 
@@ -94,8 +107,11 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
         </button>
       </div>
 
-      {form.toastError && (
-        <div className="bg-danger-bg ring-danger-border mx-6 mt-3 shrink-0 rounded-lg p-4 shadow-lg ring-1">
+      {!voiceReloadReason && form.toastError && (
+        <div
+          role="alert"
+          className="bg-danger-bg ring-danger-border mx-6 mt-3 shrink-0 rounded-lg p-4 shadow-lg ring-1"
+        >
           <div className="flex gap-3">
             <svg className="text-danger h-5 w-5 shrink-0" viewBox="0 0 20 20" fill="currentColor">
               <path
@@ -111,13 +127,9 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
 
       <div
         ref={scrollContainerRef}
-        className="flex-1 space-y-6 overflow-x-visible overflow-y-auto px-6 py-6"
+        className="flex-1 scroll-py-1 space-y-6 overflow-x-visible overflow-y-auto px-6 py-6"
       >
         <SettingsAppearance theme={theme} onThemeChange={setTheme} />
-
-        <hr className="border-border-default" />
-
-        <SettingsDiagnostics />
 
         <hr className="border-border-default" />
 
@@ -127,7 +139,22 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
           </div>
         )}
 
-        {!loading && (
+        {!loading && (voiceReloadReason || (!settings && error)) && (
+          <div className="space-y-3">
+            <p role="alert" className="bg-danger-bg text-danger-text rounded-lg p-3 text-sm">
+              {reloadMessage}
+            </p>
+            <button
+              type="button"
+              onClick={() => void fetchSettings()}
+              disabled={saving}
+              className="bg-accent text-accent-contrast focus-visible:ring-accent min-h-[44px] w-full rounded-lg px-4 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-offset-2"
+            >
+              {t.reloadSettings}
+            </button>
+          </div>
+        )}
+        {!loading && !voiceReloadReason && settings && (
           <>
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -137,6 +164,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
               <button
                 type="button"
                 role="switch"
+                disabled={saving}
                 aria-checked={form.draft.isCustomMode}
                 aria-label={t.customModeLabel}
                 onClick={form.toggleCustomMode}
@@ -156,26 +184,47 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
               </button>
             </div>
 
-            <hr className="border-border-default" />
+            {form.draft.isCustomMode ? (
+              <SettingsVoicePlan
+                preset={form.draft.voicePreset}
+                onChange={form.setVoicePreset}
+                platformKey={form.draft.platformKey}
+                onKeyChange={form.setPlatformKey}
+                hasKey={form.hasPlatformKey}
+                canKeepKey={form.canKeepPlatformKey}
+                status={settings.platform_status}
+                replacesPlatform={!!settings.has_platform_key}
+                disabled={saving}
+              />
+            ) : (
+              <div className="bg-surface-alt space-y-1 rounded-xl p-3">
+                <h3 className="text-text-default text-sm font-semibold">{t.managed}</h3>
+                <p className="text-text-muted text-xs leading-relaxed">{t.managedDesc}</p>
+              </div>
+            )}
 
-            <SettingsProviderFields
-              disabled={!form.draft.isCustomMode}
-              settings={settings}
-              sttProvider={form.draft.sttProvider}
-              llmProvider={form.draft.llmProvider}
-              llmModel={form.draft.llmModel}
-              ttsProvider={form.draft.ttsProvider}
-              sttKey={form.draft.sttKey}
-              llmKey={form.draft.llmKey}
-              ttsKey={form.draft.ttsKey}
-              onSttProviderChange={form.setSttProvider}
-              onLlmProviderChange={form.setLlmProvider}
-              onLlmModelChange={form.setLlmModel}
-              onTtsProviderChange={form.setTtsProvider}
-              onSttKeyChange={form.setSttKey}
-              onLlmKeyChange={form.setLlmKey}
-              onTtsKeyChange={form.setTtsKey}
-            />
+            {form.draft.voicePreset === "custom" && (
+              <SettingsProviderFields
+                disabled={saving || !form.draft.isCustomMode}
+                requiredKeys={form.requiredKeys}
+                changedLlm={form.changedLlm}
+                settings={settings}
+                sttProvider={form.draft.sttProvider}
+                llmProvider={form.draft.llmProvider}
+                llmModel={form.draft.llmModel}
+                ttsProvider={form.draft.ttsProvider}
+                sttKey={form.draft.sttKey}
+                llmKey={form.draft.llmKey}
+                ttsKey={form.draft.ttsKey}
+                onSttProviderChange={form.setSttProvider}
+                onLlmProviderChange={form.setLlmProvider}
+                onLlmModelChange={form.setLlmModel}
+                onTtsProviderChange={form.setTtsProvider}
+                onSttKeyChange={form.setSttKey}
+                onLlmKeyChange={form.setLlmKey}
+                onTtsKeyChange={form.setTtsKey}
+              />
+            )}
 
             <button
               type="button"
@@ -187,21 +236,23 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
             </button>
 
             {form.saveSuccess && (
-              <p className="text-success text-center text-sm">{t.saveSuccess}</p>
-            )}
-
-            {error && <p className="text-danger text-center text-sm">{error}</p>}
-
-            {getAuthMode() === "oidc" && (
-              <button
-                type="button"
-                onClick={() => void form.handleLogout()}
-                className="border-border-default text-text-muted hover:text-text-default flex min-h-[44px] w-full items-center justify-center rounded-lg border px-4 py-2.5 text-sm font-medium transition-colors"
-              >
-                {t.logout}
-              </button>
+              <p role="status" className="text-success-text text-center text-sm">
+                {t.saveSuccess}
+              </p>
             )}
           </>
+        )}
+        <hr className="border-border-default" />
+        <SettingsDiagnostics />
+
+        {getAuthMode() === "oidc" && (
+          <button
+            type="button"
+            onClick={() => void form.handleLogout()}
+            className="border-border-default text-text-muted hover:text-text-default flex min-h-[44px] w-full items-center justify-center rounded-lg border px-4 py-2.5 text-sm font-medium transition-colors"
+          >
+            {t.logout}
+          </button>
         )}
       </div>
     </dialog>

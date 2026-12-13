@@ -2,8 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { UserSettingsResponse, UserSettingsUpdate } from "@/lib/api";
 import { beginLogout } from "@/lib/auth";
 import { zhCN } from "@/i18n/zh-CN";
+import { isSettingsRejection } from "@/i18n/settings-validation";
 import { DEFAULT_PROVIDER_IDS } from "@/lib/providerMetadata";
-import { buildSettingsUpdate } from "./settingsPayload";
+import {
+  buildSettingsUpdate,
+  type SettingsPayloadInput,
+  type VoicePreset,
+} from "./settingsPayload";
 
 const t = zhCN.settings;
 const SAVE_SUCCESS_DURATION_MS = 2000;
@@ -11,27 +16,58 @@ const LOCAL_ERROR_DURATION_MS = 3000;
 
 type SettingsUpdateResult = { success: boolean; error?: string };
 
-interface SettingsFormDraft {
-  isCustomMode: boolean;
-  sttProvider: string;
-  llmProvider: string;
-  llmModel: string;
-  ttsProvider: string;
-  sttKey: string;
-  llmKey: string;
-  ttsKey: string;
-}
+const EMPTY_KEYS = { sttKey: "", llmKey: "", ttsKey: "", platformKey: "" };
 
-const INITIAL_DRAFT: SettingsFormDraft = {
+const INITIAL_DRAFT: SettingsPayloadInput = {
+  ...EMPTY_KEYS,
+  voiceRevision: 0,
+  voicePreset: "custom",
   isCustomMode: false,
   sttProvider: DEFAULT_PROVIDER_IDS.stt,
   llmProvider: DEFAULT_PROVIDER_IDS.llm,
   llmModel: "",
   ttsProvider: DEFAULT_PROVIDER_IDS.tts,
-  sttKey: "",
-  llmKey: "",
-  ttsKey: "",
 };
+
+// 仅为可确认的全新免费账号预选。旧数据缺少版本时保留原方案。
+function initialPreset(settings: UserSettingsResponse | null): VoicePreset {
+  const saved = settings?.voice_preset ?? "custom";
+  if (
+    settings?.subscription_tier !== "free" ||
+    !settings.is_custom_mode ||
+    settings.voice_revision !== 0 ||
+    saved !== "custom"
+  )
+    return saved;
+  const configured =
+    settings.has_platform_key ||
+    settings.has_stt_key ||
+    settings.has_llm_key ||
+    settings.has_tts_key ||
+    settings.stt_provider ||
+    settings.llm_provider ||
+    settings.tts_provider ||
+    settings.llm_model ||
+    settings.is_custom_verified;
+  return configured ? saved : "siliconflow";
+}
+
+function savedDraft(
+  settings: UserSettingsResponse | null,
+  voicePreset: VoicePreset = initialPreset(settings),
+): SettingsPayloadInput {
+  if (!settings) return INITIAL_DRAFT;
+  return {
+    ...EMPTY_KEYS,
+    voiceRevision: settings.voice_revision ?? 0,
+    isCustomMode: settings.is_custom_mode,
+    voicePreset,
+    sttProvider: settings.stt_provider || DEFAULT_PROVIDER_IDS.stt,
+    llmProvider: settings.llm_provider || DEFAULT_PROVIDER_IDS.llm,
+    llmModel: voicePreset === "custom" ? settings.llm_model || "" : "",
+    ttsProvider: settings.tts_provider || DEFAULT_PROVIDER_IDS.tts,
+  };
+}
 
 interface UseSettingsFormOptions {
   open: boolean;
@@ -50,7 +86,7 @@ export function useSettingsForm({
   settingsHydrationRevision,
   updateSettings,
 }: UseSettingsFormOptions) {
-  const [draft, setDraft] = useState<SettingsFormDraft>(INITIAL_DRAFT);
+  const [draft, setDraft] = useState(INITIAL_DRAFT);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
 
@@ -90,6 +126,8 @@ export function useSettingsForm({
     clearNoticeTimer();
 
     if (!open) {
+      hydratedSettingsRevisionRef.current = null;
+      setDraft(INITIAL_DRAFT);
       setSaveSuccess(false);
       setToastError(null);
     }
@@ -104,8 +142,15 @@ export function useSettingsForm({
   }, [clearNoticeTimer, open]);
 
   // 未提供 revision 时保留原有对象引用语义；提供后只由权威快照 revision 驱动水合。
-  useEffect(() => {
-    if (!settings) return;
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (!settings) {
+      hydratedSettingsRevisionRef.current = null;
+      operationSequenceRef.current += 1;
+      setDraft(INITIAL_DRAFT);
+      clearLocalNotices();
+      return;
+    }
     if (
       settingsHydrationRevision !== undefined &&
       hydratedSettingsRevisionRef.current === settingsHydrationRevision
@@ -116,18 +161,41 @@ export function useSettingsForm({
       hydratedSettingsRevisionRef.current = settingsHydrationRevision;
     }
 
-    setDraft({
-      isCustomMode: settings.is_custom_mode,
-      sttProvider: settings.stt_provider || DEFAULT_PROVIDER_IDS.stt,
-      llmProvider: settings.llm_provider || DEFAULT_PROVIDER_IDS.llm,
-      llmModel: settings.llm_model || "",
-      ttsProvider: settings.tts_provider || DEFAULT_PROVIDER_IDS.tts,
-      sttKey: "",
-      llmKey: "",
-      ttsKey: "",
-    });
-    setSaveSuccess(false);
-  }, [settings, settingsHydrationRevision]);
+    setDraft(savedDraft(settings));
+  }, [clearLocalNotices, open, settings, settingsHydrationRevision]);
+
+  // 只有当前供应商名下的已存密钥可以沿用。高级组合与单平台分别判断。
+  const hasPlatformKey =
+    settings?.voice_preset === draft.voicePreset && !!settings.has_platform_key;
+  const canKeepPlatformKey = hasPlatformKey && settings?.platform_status === "verified";
+  const changedLlm = settings?.llm_provider !== draft.llmProvider;
+  const needsNewLlmKey = changedLlm && !!settings?.has_llm_key;
+  const returning =
+    draft.voicePreset === "custom" && (settings?.voice_preset ?? "custom") !== "custom";
+  const requiredKeys = {
+    stt: returning && (!settings?.has_stt_key || settings.stt_status !== "verified"),
+    llm:
+      needsNewLlmKey ||
+      (returning && (!settings?.has_llm_key || settings.llm_status !== "verified")),
+    tts: returning && (!settings?.has_tts_key || settings.tts_status !== "verified"),
+  };
+
+  function missingKeyMessage() {
+    if (!draft.isCustomMode) return null;
+    if (draft.voicePreset !== "custom") {
+      const key = draft.platformKey.trim();
+      if (key && !/^[!-~]+$/.test(key)) return t.invalidPlatformKey;
+      if (canKeepPlatformKey || key) return null;
+      return hasPlatformKey ? t.replacePlatform : t.platformRequired;
+    }
+    if (needsNewLlmKey && !draft.llmKey.trim()) return t.newLlmRequired;
+    const missing =
+      (requiredKeys.stt && !draft.sttKey.trim()) ||
+      (requiredKeys.llm && !draft.llmKey.trim()) ||
+      (requiredKeys.tts && !draft.ttsKey.trim());
+    return missing ? t.missingRoles : null;
+  }
+  const missingKey = missingKeyMessage();
 
   const isCurrentOperation = useCallback((cycle: number | null, operation: number) => {
     return (
@@ -175,26 +243,33 @@ export function useSettingsForm({
     const operation = ++operationSequenceRef.current;
     clearLocalNotices();
 
-    const result = await updateSettings(
-      buildSettingsUpdate({
-        isCustomMode: draft.isCustomMode,
-        sttProvider: draft.sttProvider,
-        llmProvider: draft.llmProvider,
-        llmModel: draft.llmModel,
-        ttsProvider: draft.ttsProvider,
-        sttKey: draft.sttKey,
-        llmKey: draft.llmKey,
-        ttsKey: draft.ttsKey,
-      }),
-    );
+    if (missingKey) {
+      showError(missingKey, cycle, operation, null);
+      return;
+    }
+    const payload = buildSettingsUpdate(draft);
+    setDraft((current) => ({ ...current, ...EMPTY_KEYS }));
+    const result = await updateSettings(payload);
 
     if (!isCurrentOperation(cycle, operation)) return;
     if (result.success) {
       showSuccess(cycle, operation);
     } else if (result.error !== "stale") {
-      showError(result.error || t.saveError, cycle, operation, LOCAL_ERROR_DURATION_MS);
+      // 不展示服务端原始报错，错误正文可能包含请求字段。
+      let message: string = t.saveError;
+      if (result.error === zhCN.errors.keyValidation) message = t.incomplete;
+      if (isSettingsRejection(result.error)) message = result.error;
+      showError(message, cycle, operation, LOCAL_ERROR_DURATION_MS);
     }
-  }, [clearLocalNotices, draft, isCurrentOperation, showError, showSuccess, updateSettings]);
+  }, [
+    clearLocalNotices,
+    draft,
+    isCurrentOperation,
+    missingKey,
+    showError,
+    showSuccess,
+    updateSettings,
+  ]);
 
   const handleLogout = useCallback(async () => {
     const cycle = activeOpenCycleRef.current;
@@ -212,25 +287,59 @@ export function useSettingsForm({
     }
   }, [clearLocalNotices, isCurrentOperation, showError]);
 
-  const toggleCustomMode = useCallback(() => {
+  function edit(change: Partial<SettingsPayloadInput>) {
+    operationSequenceRef.current += 1;
+    clearLocalNotices();
+    setDraft((current) => ({ ...current, ...change }));
+  }
+
+  function toggleCustomMode() {
     if (draft.isCustomMode && settings?.subscription_tier === "free") {
       alert(t.vipOnlyNotice);
       return;
     }
-    setDraft((current) => ({ ...current, isCustomMode: !current.isCustomMode }));
-  }, [draft.isCustomMode, settings?.subscription_tier]);
+    edit({
+      ...savedDraft(settings),
+      voiceRevision: draft.voiceRevision,
+      isCustomMode: !draft.isCustomMode,
+    });
+  }
+
+  function setVoicePreset(voicePreset: VoicePreset) {
+    if (voicePreset === draft.voicePreset) return;
+    edit({
+      ...savedDraft(settings, voicePreset),
+      voiceRevision: draft.voiceRevision,
+      isCustomMode: true,
+    });
+  }
+
+  function setLlmProvider(llmProvider: string) {
+    if (llmProvider === draft.llmProvider) return;
+    edit({
+      llmProvider,
+      llmKey: "",
+      llmModel: settings?.llm_provider === llmProvider ? settings.llm_model || "" : "",
+    });
+  }
 
   return {
     draft,
     saveSuccess,
     toastError,
-    setSttProvider: (value: string) => setDraft((current) => ({ ...current, sttProvider: value })),
-    setLlmProvider: (value: string) => setDraft((current) => ({ ...current, llmProvider: value })),
-    setLlmModel: (value: string) => setDraft((current) => ({ ...current, llmModel: value })),
-    setTtsProvider: (value: string) => setDraft((current) => ({ ...current, ttsProvider: value })),
-    setSttKey: (value: string) => setDraft((current) => ({ ...current, sttKey: value })),
-    setLlmKey: (value: string) => setDraft((current) => ({ ...current, llmKey: value })),
-    setTtsKey: (value: string) => setDraft((current) => ({ ...current, ttsKey: value })),
+    hasPlatformKey,
+    canKeepPlatformKey,
+    requiredKeys,
+    changedLlm,
+    setVoicePreset,
+    setPlatformKey: (platformKey: string) => edit({ platformKey }),
+    setSttProvider: (sttProvider: string) => edit({ sttProvider, sttKey: "" }),
+    setLlmProvider,
+    setLlmModel: (llmModel: string) => edit({ llmModel }),
+    setTtsProvider: (ttsProvider: string) => edit({ ttsProvider, ttsKey: "" }),
+    setSttKey: (sttKey: string) => edit({ sttKey }),
+    setLlmKey: (llmKey: string) => edit({ llmKey }),
+    setTtsKey: (ttsKey: string) => edit({ ttsKey }),
     toggleCustomMode,
     handleSave,
     handleLogout,

@@ -66,7 +66,7 @@ async def test_unsupported_provider_has_stable_error(method, provider):
         (
             "validate_llm_key",
             "openrouter",
-            "https://openrouter.ai/api/v1/auth/key",
+            "https://openrouter.ai/api/v1/key",
             {"Authorization": "Bearer secret-value"},
         ),
         (
@@ -87,8 +87,7 @@ async def test_successful_provider_validation(
     assert result.ok is True
     assert result.code == "verified"
     expected_kwargs = {"headers": expected_headers}
-    if provider == "siliconflow":
-        expected_kwargs["allow_redirects"] = False
+    expected_kwargs["allow_redirects"] = False
     request.assert_called_once_with(expected_url, **expected_kwargs)
 
 
@@ -96,6 +95,8 @@ async def test_successful_provider_validation(
 @pytest.mark.parametrize(
     ("provider", "status", "code"),
     [
+        ("siliconflow", 302, "provider_error"),
+        ("openrouter", 307, "provider_error"),
         ("siliconflow", 401, "auth_error"),
         ("siliconflow", 403, "auth_error"),
         ("siliconflow", 429, "rate_limited"),
@@ -152,8 +153,7 @@ async def test_validate_llm_key_derived_from_catalog():
             assert res.ok is True
             assert res.code == "verified"
             expected_kwargs = {"headers": {"Authorization": "Bearer catalog-secret"}}
-            if provider == "siliconflow":
-                expected_kwargs["allow_redirects"] = False
+            expected_kwargs["allow_redirects"] = False
             request.assert_called_once_with(
                 meta.validation_url,
                 **expected_kwargs,
@@ -198,6 +198,7 @@ async def test_validate_speech_keys_derived_from_catalog():
             request.assert_called_once_with(
                 meta.validation_url,
                 headers=expected_headers,
+                allow_redirects=False,
             )
 
     # TTS Cartesia 匹配 catalog 定义
@@ -212,6 +213,7 @@ async def test_validate_speech_keys_derived_from_catalog():
             request.assert_called_once_with(
                 meta.validation_url,
                 headers=expected_headers,
+                allow_redirects=False,
             )
 
     # 验证两次不同 key 的校验调用生成的 headers 独立，不发生凭据残留或交叉污染
@@ -443,3 +445,21 @@ async def test_validate_all_parallel_boolean_compatibility():
             "deepgram", "k1", "siliconflow", "k2", "cartesia", "k3"
         )
         assert res is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["siliconflow", "openrouter"])
+async def test_platform_validation_only_probes_the_pinned_account_url(provider):
+    from provider_catalog import LLM_PROVIDER_CATALOG
+
+    with mock_aiohttp_get(status=307) as get:
+        result = await ProviderValidationService.validate_parallel(
+            [("platform", provider, "platform-canary")]
+        )
+    assert not result["platform"].ok
+    assert result["platform"].code == "provider_error"
+    get.assert_called_once_with(
+        LLM_PROVIDER_CATALOG[provider].validation_url,
+        headers={"Authorization": "Bearer platform-canary"},
+        allow_redirects=False,
+    )

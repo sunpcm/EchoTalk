@@ -1,74 +1,12 @@
+import { stubLiveKitModule } from "./helpers/stub-livekit-module";
 import { expect, test, type Page } from "@playwright/test";
+import { voiceZh } from "../src/i18n/voice-zh";
 import { zhCN } from "../src/i18n/zh-CN";
 
 const viewports = [
   { width: 390, height: 844, name: "mobile-390" },
   { width: 1280, height: 800, name: "desktop-1280" },
 ] as const;
-
-async function stubLiveKitModule(page: Page): Promise<void> {
-  await page.route("**/@livekit_components-react.js*", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/javascript",
-      body: `
-export function useConnectionState() {
-  return "connected";
-}
-
-const localParticipant = { sid: "local-sid", identity: "fixture-user", performRpc: async (params) => {
-  (window.__answerHintRpcs ??= []).push(params);
-  const turn = JSON.parse(params.payload);
-  if (turn.turn_id === "delayed") return await new Promise((resolve) => { window.__resolveHint = resolve; });
-  if (turn.turn_id === "invitation") return JSON.stringify({ turn_id: turn.turn_id, status: "ready", hints: ["I enjoy reading short stories."] });
-  return JSON.stringify({ turn_id: turn.turn_id, status: "ready", hints: ["My name is ... and I'm learning English.", "I'm ... Nice to meet you!", "You can call me ..."] });
-}};
-const room = { localParticipant };
-const agent = { sid: "agent-sid", identity: "fixture-agent" };
-const timestamp = Date.now();
-export function useIsSpeaking() { return window.__fixtureSpeaking ?? false; }
-
-export function useVoiceAssistant() {
-  return {
-    agent,
-    state: "listening",
-    audioTrack: null,
-    agentTranscriptions: window.__fixtureTeacher ?? [
-      {
-        id: "fixture-question",
-        text: "What is your name?",
-        final: true,
-        firstReceivedTime: timestamp,
-      },
-    ],
-  };
-}
-
-export function useRoomContext() {
-  return room;
-}
-
-export function useDataChannel() {}
-
-export function useLocalParticipant() {
-  return { localParticipant, microphoneTrack: null };
-}
-
-export function useTrackTranscription() {
-  return { segments: [] };
-}
-
-export function BarVisualizer() {
-  return null;
-}
-
-export function VoiceAssistantControlBar() {
-  return null;
-}
-`,
-    });
-  });
-}
 
 function trackApiWrites(page: Page): string[] {
   const writes: string[] = [];
@@ -146,19 +84,24 @@ test.describe("R2-11 会话中界面模块桩布局", () => {
       const status = page.getByText(zhCN.conversation.listening, { exact: true });
       const subtitles = page.getByRole("log", { name: zhCN.chat.title });
 
-      if (viewport.width < 1024) {
-        const toggle = page.getByTestId("answer-recs-toggle");
-        await expect(toggle).toHaveAttribute("aria-expanded", "false");
-        await expect(recommendations).toBeHidden();
-        expect(
-          await page.evaluate(
-            () => (window as Window & { __answerHintRpcs?: unknown[] }).__answerHintRpcs ?? [],
-          ),
-        ).toEqual([]);
-        await toggle.click();
-        await expect(toggle).toHaveAttribute("aria-expanded", "true");
-        await expect(recommendations).toBeVisible();
+      const toggle = page.getByTestId("answer-recs-toggle");
+      await expect(toggle).toBeVisible();
+      await expect(toggle).toHaveAccessibleName(voiceZh.enableHints);
+      await expect(toggle).toHaveAccessibleDescription(voiceZh.hintCost);
+      await expect(page.getByText(voiceZh.hintCost)).toBeVisible();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(recommendations).toBeHidden();
+      expect(
+        await page.evaluate(
+          () => (window as Window & { __answerHintRpcs?: unknown[] }).__answerHintRpcs ?? [],
+        ),
+      ).toEqual([]);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(toggle).toHaveAccessibleName(voiceZh.disableHints);
+      await expect(recommendations).toBeVisible();
 
+      if (viewport.width < 1024) {
         const statusBox = await status.boundingBox();
         const subtitlesBox = await subtitles.boundingBox();
         const recommendationsBox = await recommendations.boundingBox();
@@ -169,8 +112,6 @@ test.describe("R2-11 会话中界面模块桩布局", () => {
         expect(statusBox!.y).toBeLessThan(subtitlesBox!.y);
         expect(subtitlesBox!.y).toBeLessThan(recommendationsBox!.y);
       } else {
-        await expect(recommendations).toBeVisible();
-
         const statusBox = await status.boundingBox();
         const subtitlesBox = await subtitles.boundingBox();
         const recommendationsBox = await recommendations.boundingBox();
@@ -198,6 +139,9 @@ test.describe("R2-11 会话中界面模块桩布局", () => {
         },
       ]);
       await expectNoHorizontalOverflow(page);
+      await toggle.click();
+      await expect(recommendations).toBeHidden();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(apiWrites).toEqual([]);
     });
   }
@@ -232,8 +176,11 @@ test("实际房间 RPC 桩：隐藏、断点、最新字幕、旧结果及用户
 
   await updateTeacher("delayed", "Tell me about your hobbies", true);
   expect(await rpcCount()).toBe(0);
-  // Without a mobile click, resizing to the desktop reveals the panel and requests the latest caption.
   await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(toggle).toBeVisible();
+  await expect(panel).toBeHidden();
+  expect(await rpcCount()).toBe(0);
+  await toggle.click();
   await expect(panel.getByText(zhCN.answerRecommendations.loading)).toBeVisible();
   await expect.poll(rpcCount).toBe(1);
 
@@ -251,6 +198,9 @@ test("实际房间 RPC 桩：隐藏、断点、最新字幕、旧结果及用户
   await expect(panel.getByText("I enjoy reading short stories.")).toBeVisible();
   expect(await rpcCount()).toBe(2);
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toBeVisible();
+  expect(await rpcCount()).toBe(2);
+  await toggle.click();
   await expect(panel).toBeHidden();
   await toggle.click();
   await expect(panel.getByText("I enjoy reading short stories.")).toBeVisible();
@@ -265,6 +215,11 @@ test("实际房间 RPC 桩：隐藏、断点、最新字幕、旧结果及用户
     window.dispatchEvent(new Event("fixture-livekit-update"));
   });
   await expect(panel.getByText(zhCN.answerRecommendations.waiting)).toBeVisible();
+  expect(await rpcCount()).toBe(2);
+  await toggle.click();
+  await updateTeacher("closed", "Try a new question", true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(panel).toBeHidden();
   expect(await rpcCount()).toBe(2);
   expect(apiWrites).toEqual([]);
 });

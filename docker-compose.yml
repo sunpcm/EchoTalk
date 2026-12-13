@@ -28,7 +28,7 @@ services:
     env_file:
       - path: .env
         required: false
-    environment:
+    environment: &database-environment
       DATABASE_URL: postgresql+asyncpg://echotalk:echotalk_secret@echotalk-postgres:5432/echotalk
     dns:
       - 8.8.8.8
@@ -39,6 +39,24 @@ services:
     networks:
       - echotalk-net
 
+  # 新库显式执行 docker compose run --rm --build echotalk-seed。
+  echotalk-seed:
+    profiles: ["bootstrap"]
+    build:
+      context: ./backend
+      args:
+        BACKEND_ROLE: api
+    command: ["python", "-m", "seed_reference_data"]
+    restart: "no"
+    environment: *database-environment
+    depends_on:
+      echotalk-postgres:
+        condition: service_healthy
+      echotalk-migrate:
+        condition: service_completed_successfully
+    networks:
+      - echotalk-net
+
   echotalk-api:
     build:
       context: ./backend
@@ -46,11 +64,33 @@ services:
         BACKEND_ROLE: api
     command: uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
     restart: unless-stopped
-    env_file:
+    env_file: &livekit-service-file
       - path: .env
         required: false
-    environment:
-      DATABASE_URL: postgresql+asyncpg://echotalk:echotalk_secret@echotalk-postgres:5432/echotalk
+    # Keep the service file as a baseline until the whole interpolated project
+    # has been checked. Only the API and Agent receive these runtime values.
+    environment: &livekit-environment
+      <<: *database-environment
+      ECHOTALK_LIVEKIT_URL: ${LIVEKIT_URL:-}
+      ECHOTALK_LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      ECHOTALK_LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+    entrypoint: &livekit-entrypoint
+      - python
+      - -c
+      - |
+        import sys
+        from os import environ, execvp
+
+        names = ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
+        previous = tuple(environ.get(name, "") for name in names)
+        selected = tuple(environ.pop("ECHOTALK_" + name) for name in names)
+        changed = sum(old != new for old, new in zip(previous, selected))
+        if not selected[0]:
+            selected = ("", "", "")
+        elif changed not in (0, len(names)) or not all(v.strip() for v in selected):
+            sys.exit("Incomplete or conflicting LiveKit configuration")
+        environ.update(zip(names, selected))
+        execvp(sys.argv[1], sys.argv[1:])
     dns:
       - 8.8.8.8
       - 223.5.5.5
@@ -96,11 +136,9 @@ services:
         BACKEND_ROLE: agent
     command: python -m livekit_agent start
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      DATABASE_URL: postgresql+asyncpg://echotalk:echotalk_secret@echotalk-postgres:5432/echotalk
+    env_file: *livekit-service-file
+    environment: *livekit-environment
+    entrypoint: *livekit-entrypoint
     dns:
       - 8.8.8.8
       - 223.5.5.5
@@ -147,7 +185,29 @@ services:
         VITE_OIDC_SCOPE: ${VITE_OIDC_SCOPE:-openid profile email}
     restart: unless-stopped
     environment:
-      LIVEKIT_UPSTREAM: https://echotalk-5ccmxlxl.livekit.cloud
+      LIVEKIT_UPSTREAM: ${LIVEKIT_UPSTREAM:-${LIVEKIT_URL:-}}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        template=/etc/nginx/nginx.conf.template
+        target=/etc/nginx/conf.d/default.conf
+        if [ -z "$$LIVEKIT_UPSTREAM" ]; then
+          echo "LIVEKIT_UPSTREAM and LIVEKIT_URL unset: /livekit-ws/ disabled (503)" >&2
+          sed 's|proxy_pass .*LIVEKIT_UPSTREAM.*;|return 503;|' "$$template" > "$$target"
+        else
+          # Reject whitespace, credentials and nginx directives before substitution.
+          case "$$LIVEKIT_UPSTREAM" in
+            *[!a-zA-Z0-9./:-]*) echo "Invalid LIVEKIT_UPSTREAM" >&2; exit 1 ;;
+          esac
+          if ! printf '%s\n' "$$LIVEKIT_UPSTREAM" | grep -Eq '^(wss|https)://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?/?$$'; then
+            echo "Invalid LIVEKIT_UPSTREAM: expected a WSS or HTTPS origin" >&2
+            exit 1
+          fi
+          LIVEKIT_UPSTREAM=$$(printf '%s' "$$LIVEKIT_UPSTREAM" | sed 's|^wss://|https://|;s|/$$||')
+          sed "s|proxy_pass .*LIVEKIT_UPSTREAM.*;|proxy_pass $$LIVEKIT_UPSTREAM/;|" "$$template" > "$$target"
+        fi
+        exec nginx -g 'daemon off;'
     ports:
       - "3000:80"
     depends_on:

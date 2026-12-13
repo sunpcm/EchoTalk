@@ -7,7 +7,6 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-import routers.user as user_router
 from database import get_db
 from main import app
 from models.user import (
@@ -17,17 +16,16 @@ from models.user import (
     TTSProvider,
 )
 from schemas.user import UserSettingsUpdate
+from services import user_settings_service as settings_service
 from services.user_settings_service import (
-    UserSettingsService,
     apply_settings_update,
-    as_validation_result,
     build_user_settings_response,
     decrypt_and_rotate,
     get_key_status,
     validate_custom_mode_permission,
     validate_provider_keys,
 )
-from services.validation_service import ProviderValidationResult
+from services.validation_service import ProviderValidationResult, as_validation_result
 from utils.crypto import DecryptedCredential, EncryptedCredential
 
 
@@ -243,19 +241,20 @@ async def test_validate_provider_keys_no_change():
         llm_is_valid=False,
     )
     body = UserSettingsUpdate(theme="dark")
-    mock_decrypt = MagicMock()
     mock_val_service = AsyncMock()
 
-    stt_v, llm_v, tts_v = await validate_provider_keys(
-        row,
-        body,
-        decrypt_fn=mock_decrypt,
-        validation_service=mock_val_service,
-    )
+    with patch.object(
+        settings_service, "decrypt_api_key", side_effect=AssertionError
+    ) as decrypt:
+        stt_v, llm_v, tts_v = await validate_provider_keys(
+            row,
+            body,
+            validation_service=mock_val_service,
+        )
+    decrypt.assert_not_called()
     assert stt_v is True
     assert llm_v is False
     assert tts_v is False
-    mock_decrypt.assert_not_called()
     mock_val_service.validate_parallel.assert_not_called()
 
 
@@ -268,20 +267,21 @@ async def test_validate_provider_keys_explicit_new_key():
         stt_is_valid=False,
     )
     body = UserSettingsUpdate(stt_key="new-stt-secret")
-    mock_decrypt = MagicMock()
     mock_val_service = MagicMock()
     mock_val_service.validate_parallel = AsyncMock(
         return_value={"stt": ProviderValidationResult(True, "verified")}
     )
 
-    stt_v, llm_v, tts_v = await validate_provider_keys(
-        row,
-        body,
-        decrypt_fn=mock_decrypt,
-        validation_service=mock_val_service,
-    )
+    with patch.object(
+        settings_service, "decrypt_api_key", side_effect=AssertionError
+    ) as decrypt:
+        stt_v, llm_v, tts_v = await validate_provider_keys(
+            row,
+            body,
+            validation_service=mock_val_service,
+        )
+    decrypt.assert_not_called()
     assert stt_v is True
-    mock_decrypt.assert_not_called()
     mock_val_service.validate_parallel.assert_called_once_with(
         [("stt", "deepgram", "new-stt-secret")]
     )
@@ -296,7 +296,10 @@ async def test_validate_provider_keys_failure_preserves_order():
         tts_provider=TTSProvider.cartesia,
     )
     body = UserSettingsUpdate(
+        is_custom_mode=True,
+        voice_preset="custom",
         stt_key="k-stt",
+        llm_provider="siliconflow",
         llm_key="k-llm",
         tts_key="k-tts",
     )
@@ -338,6 +341,7 @@ def test_apply_settings_update_field_writes_and_verified_flag():
     row = DummyUserSettings()
     body = UserSettingsUpdate(
         is_custom_mode=True,
+        voice_preset="custom",
         theme="cool",
         stt_provider="deepgram",
         llm_provider="siliconflow",
@@ -376,7 +380,7 @@ def test_apply_settings_update_field_writes_and_verified_flag():
     # 2) 全 valid (STT=True, LLM=True, TTS=True) -> is_custom_verified 应为 True
     apply_settings_update(
         row,
-        UserSettingsUpdate(),
+        UserSettingsUpdate(tts_provider="cartesia", voice_revision=1),
         stt_valid=True,
         llm_valid=True,
         tts_valid=True,
@@ -386,48 +390,13 @@ def test_apply_settings_update_field_writes_and_verified_flag():
 
 
 # ---------------------------------------------------------------------------
-# 7. 路由薄委托与 Patch 兼容回归
+# 7. HTTP 入口直接调用服务模块
 # ---------------------------------------------------------------------------
-
-
-def test_router_delegates_to_service():
-    """验证 routers.user 中的薄兼容函数逐一正确委托到 UserSettingsService。"""
-    assert user_router.get_key_status(True, True) == "verified"
-    res = user_router._as_validation_result(True)
-    assert res.ok is True and res.code == "verified"
-
-    # 测试 _build_user_settings_response 委托
-    resp = user_router._build_user_settings_response(None, "pro")
-    assert resp.subscription_tier == "pro"
-
-    # 测试 _validate_custom_mode_permission 委托
-    with pytest.raises(HTTPException):
-        user_router._validate_custom_mode_permission(
-            DummyUser(SubscriptionTier.free), False
-        )
-
-    # 测试 _decrypt_and_rotate 委托并验证路由级 patch
-    row = DummyUserSettings(
-        encrypted_stt_key="router-cipher", stt_key_version="v-router"
-    )
-    with patch(
-        "routers.user.decrypt_api_key",
-        return_value=DecryptedCredential("secret-router", needs_rotation=True),
-    ) as m_dec:
-        with patch(
-            "routers.user.encrypt_api_key",
-            return_value=EncryptedCredential("rotated-cipher", "v-new"),
-        ) as m_enc:
-            assert user_router._decrypt_and_rotate(row, "stt") == "secret-router"
-            m_dec.assert_called_once_with("router-cipher", "v-router")
-            m_enc.assert_called_once_with("secret-router")
-            assert row.encrypted_stt_key == "rotated-cipher"
-            assert row.stt_key_version == "v-new"
 
 
 @pytest.mark.asyncio
 async def test_production_router_consumes_service_directly():
-    """证明生产 HTTP 路由入口直接消费 UserSettingsService。"""
+    """证明生产 HTTP 路由入口直接消费 settings_service。"""
     mock_db = AsyncMock()
     mock_user = DummyUser(tier=SubscriptionTier.pro)
     mock_settings = DummyUserSettings(
@@ -453,11 +422,11 @@ async def test_production_router_consumes_service_directly():
     app.dependency_overrides[get_db] = lambda: mock_db
 
     try:
-        # 1) GET /api/user/settings 证实消费 UserSettingsService.build_user_settings_response
+        # 1) GET /api/user/settings 证实消费 settings_service.build_user_settings_response
         with patch.object(
-            UserSettingsService,
+            settings_service,
             "build_user_settings_response",
-            wraps=UserSettingsService.build_user_settings_response,
+            wraps=settings_service.build_user_settings_response,
         ) as spy_build:
             async with AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://test"
@@ -466,22 +435,22 @@ async def test_production_router_consumes_service_directly():
             assert resp.status_code == 200
             spy_build.assert_called_once()
 
-        # 2) PUT /api/user/settings 证实消费 UserSettingsService 核心方法
+        # 2) PUT /api/user/settings 证实消费 settings_service 核心方法
         with (
             patch.object(
-                UserSettingsService,
+                settings_service,
                 "validate_custom_mode_permission",
-                wraps=UserSettingsService.validate_custom_mode_permission,
+                wraps=settings_service.validate_custom_mode_permission,
             ) as spy_perm,
             patch.object(
-                UserSettingsService,
+                settings_service,
                 "validate_provider_keys",
-                wraps=UserSettingsService.validate_provider_keys,
+                wraps=settings_service.validate_provider_keys,
             ) as spy_val,
             patch.object(
-                UserSettingsService,
+                settings_service,
                 "apply_settings_update",
-                wraps=UserSettingsService.apply_settings_update,
+                wraps=settings_service.apply_settings_update,
             ) as spy_apply,
         ):
             async with AsyncClient(
@@ -500,3 +469,30 @@ async def test_production_router_consumes_service_directly():
             app.dependency_overrides[get_db] = original_get_db
         else:
             app.dependency_overrides.pop(get_db, None)
+
+
+def test_failed_credential_encryption_preserves_all_fields_and_revision():
+    row = DummyUserSettings(
+        llm_provider=LLMProvider.siliconflow, encrypted_llm_key="retained"
+    )
+    row.voice_revision = 5
+    before = vars(row).copy()
+    update = UserSettingsUpdate(
+        is_custom_mode=True,
+        voice_preset="custom",
+        voice_revision=5,
+        theme="dark",
+        stt_provider="deepgram",
+        stt_key="stt-new",
+        llm_provider="openrouter",
+        llm_key="llm-new",
+    )
+    encrypt = MagicMock(
+        side_effect=[
+            EncryptedCredential("first-cipher", "v2"),
+            ValueError("unavailable"),
+        ]
+    )
+    with pytest.raises(ValueError, match="unavailable"):
+        apply_settings_update(row, update, True, True, False, encrypt_fn=encrypt)
+    assert vars(row) == before

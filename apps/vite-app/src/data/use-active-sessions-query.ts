@@ -30,6 +30,7 @@ export interface ActiveSessionsQueryView {
   loadingMore: boolean;
   loadMoreError: boolean;
   fetchActiveSessions: () => void;
+  refreshFirstPage: () => void;
   loadMore: () => void;
   removeEndedSession: (sessionId: string) => void;
   cancelInFlightRequests: () => void;
@@ -69,6 +70,7 @@ export function useActiveSessionsQuery(
   const [state, setState] = useState<QueryState<SessionListItem>>(createEmptyQueryState);
   const [queriedIdentity, setQueriedIdentity] = useState<ActiveSessionsIdentity | null>(null);
   const queryRef = useRef<ReadQuery<null, SessionListItem> | null>(null);
+  const manualRefresh = useRef(false);
   const pendingPrimaryIdentityRef = useRef<ActiveSessionsIdentity | null>(null);
 
   useEffect(() => {
@@ -99,6 +101,7 @@ export function useActiveSessionsQuery(
         getLifecycle: () => optionsRef.current.getLifecycle(),
       },
       (next) => {
+        if (next.phase !== "loading") manualRefresh.current = false;
         const primarySettled = previousState.phase === "loading" && next.phase === "ready";
 
         if (primarySettled && pendingPrimaryIdentityRef.current) {
@@ -131,6 +134,17 @@ export function useActiveSessionsQuery(
   const fetchActiveSessions = (): void => {
     if (isReadBlocked()) return;
     queryRef.current?.refresh();
+  };
+
+  // 用户查看未知结果时替换旧的首屏/分页读取，避免 concurrent=ignore 沿用创建前的快照。
+  const refreshFirstPage = (): void => {
+    const query = queryRef.current;
+    if (!query || manualRefresh.current || isReadBlocked() || !readIdentity()) return;
+    pendingPrimaryIdentityRef.current = null;
+    query.cancel();
+    manualRefresh.current = true;
+    query.refresh();
+    if (query.getState().phase !== "loading") manualRefresh.current = false;
   };
 
   const loadMore = (): void => {
@@ -182,6 +196,7 @@ export function useActiveSessionsQuery(
     loadingMore: state.more === "loading",
     loadMoreError: state.more === "error",
     fetchActiveSessions,
+    refreshFirstPage,
     loadMore,
     removeEndedSession,
     cancelInFlightRequests,

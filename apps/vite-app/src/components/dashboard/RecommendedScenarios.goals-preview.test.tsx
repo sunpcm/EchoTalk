@@ -121,7 +121,12 @@ describe("RecommendedScenarios goal preview draft", () => {
     expect(
       await screen.findByRole("heading", { name: /Business Meeting Greetings/ }),
     ).toBeInTheDocument();
-    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(screen.getAllByRole("button")).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^进入练习：/ })).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "自选专项" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     expect(screen.getAllByTestId("recommendation-goal")).toHaveLength(6);
     expect(screen.getAllByRole("listitem")).toHaveLength(6);
     expect(screen.queryByText(/已达成|未达成|无法判断|未评估|%/)).not.toBeInTheDocument();
@@ -187,6 +192,11 @@ describe("RecommendedScenarios goal preview draft", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "本课目标" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("recommendation-goal")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: /^进入练习：/ })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "自选专项" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 });

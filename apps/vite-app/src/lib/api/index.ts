@@ -29,6 +29,7 @@ export type {
 
 export {
   createSession,
+  cancelSessionStart,
   getSessionToken,
   endSession,
   dispatchAgent,

@@ -1,9 +1,10 @@
 import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { ConnectionState } from "livekit-client";
+import { ConnectionState, ParticipantKind } from "livekit-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActiveConversation } from "./ActiveConversation";
 import { useAppStore } from "@/store/appStore";
+import { voiceZh } from "@/i18n/voice-zh";
 import { zhCN } from "@/i18n/zh-CN";
 
 // 会话展示元信息（本卡约定，与后续产品代码保持一致）
@@ -19,23 +20,38 @@ type AppStoreWithSessionPresentation = ReturnType<typeof useAppStore.getState> &
   sessionPresentation: SessionPresentation | null;
 };
 
-const h = vi.hoisted(() => ({
-  voiceState: { state: "listening", audioTrack: null as unknown },
-  connectionState: "connected",
-}));
+type Packet = { topic: string; payload: Uint8Array; from?: unknown };
+const h = vi.hoisted(() => {
+  const agent = { sid: "agent-1", identity: "teacher", kind: 0 };
+  const localParticipant = { sid: "learner", performRpc: vi.fn() };
+  return {
+    voiceState: { state: "listening", audioTrack: null as unknown },
+    connectionState: "connected",
+    agent,
+    room: {
+      name: "sess-a",
+      state: "connected",
+      remoteParticipants: new Map([[agent.identity, agent]]),
+      localParticipant,
+    },
+    listeners: new Map<string, (packet: Packet) => void>(),
+    teacher: [{ id: "q", text: "What is your name?", final: true, firstReceivedTime: 10 }],
+  };
+});
 
 vi.mock("@livekit/components-react", () => ({
   useConnectionState: () => h.connectionState,
-  useVoiceAssistant: () => h.voiceState,
-  useRoomContext: () => ({}),
-  useDataChannel: () => undefined,
+  useVoiceAssistant: () => ({ ...h.voiceState, agent: h.agent, agentTranscriptions: h.teacher }),
+  useLocalParticipant: () => ({ localParticipant: h.room.localParticipant }),
+  useTrackTranscription: () => ({ segments: [] }),
+  useIsSpeaking: () => false,
+  useRoomContext: () => h.room,
+  useDataChannel: (topic: string, listener: (packet: Packet) => void) =>
+    h.listeners.set(topic, listener),
   BarVisualizer: () => <div data-testid="bar-visualizer" />,
   VoiceAssistantControlBar: () => <div data-testid="control-bar" />,
 }));
 
-vi.mock("./AnswerRecommendations", () => ({
-  AnswerRecommendations: () => <div data-testid="answer-recommendations" />,
-}));
 vi.mock("./ChatSubtitles", () => ({
   ChatSubtitles: () => <div data-testid="chat-subtitles" />,
 }));
@@ -82,11 +98,23 @@ describe("R2-11 ActiveConversation header & layout", () => {
     setPresentation(null);
     h.voiceState = { state: "listening", audioTrack: null };
     h.connectionState = ConnectionState.Connected;
+    h.agent.sid = "agent-1";
+    h.agent.kind = ParticipantKind.AGENT;
+    h.room.state = "connected";
+    h.room.name = "sess-a";
+    h.room.remoteParticipants.set(h.agent.identity, h.agent);
+    h.room.localParticipant.performRpc
+      .mockReset()
+      .mockResolvedValue(
+        JSON.stringify({ turn_id: "q", status: "ready", hints: ["My name is ..."] }),
+      );
+    h.listeners.clear();
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("thinking 使用独立文案，不再复用 connecting", () => {
@@ -279,7 +307,7 @@ describe("R2-11 ActiveConversation header & layout", () => {
     );
   });
 
-  it("回答推荐保持单实例且 aria-expanded 控制一个内容区", () => {
+  it("回答推荐保持单实例且 aria-expanded 控制一个内容区", async () => {
     setPresentation({
       sessionId: "sess-a",
       sessionGen: 1,
@@ -289,12 +317,134 @@ describe("R2-11 ActiveConversation header & layout", () => {
     });
     renderActive();
 
-    expect(screen.getAllByTestId("answer-recommendations")).toHaveLength(1);
+    expect(screen.getAllByRole("region", { hidden: true })).toHaveLength(1);
 
     const toggle = screen.getByTestId("answer-recs-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("My name is ...")).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "宽屏=%s 首次需同意，缩放不触发请求，关闭可重用，会话换代重置",
+    async (wide) => {
+      const media = Object.assign(new EventTarget(), { matches: wide });
+      vi.stubGlobal("matchMedia", () => media);
+      const { rerender } = renderActive();
+      const rpc = h.room.localParticipant.performRpc;
+      const toggle = screen.getByTestId("answer-recs-toggle");
+      const resize = async () => {
+        media.matches = !media.matches;
+        await act(async () => {
+          media.dispatchEvent(new Event("change"));
+        });
+      };
+      expect(toggle).toHaveAccessibleName(voiceZh.enableHints);
+      expect(toggle).toHaveAccessibleDescription(voiceZh.hintCost);
+      await resize();
+      expect(rpc).not.toHaveBeenCalled();
+      fireEvent.click(toggle);
+      expect(await screen.findByText("My name is ...")).toBeVisible();
+      await resize();
+      expect(toggle).toHaveAccessibleName(voiceZh.disableHints);
+      fireEvent.click(toggle);
+      await resize();
+      expect(screen.queryByText("My name is ...")).toBeNull();
+      fireEvent.click(toggle);
+      expect(screen.getByText("My name is ...")).toBeVisible();
+      rerender(<ActiveConversation {...baseProps} sessionGen={2} />);
+      expect(screen.getByTestId("answer-recs-toggle")).toHaveAttribute("aria-expanded", "false");
+      await act(async () => {});
+      expect(rpc).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("仅配对 Agent 的严格序号可触发非致命提醒，超时去重，切换后丢弃旧回调", () => {
+    vi.useFakeTimers();
+    useAppStore.setState({
+      sessionId: "sess-a",
+      sessionGen: 1,
+      connectionState: "active",
+      token: "fixture",
+      wsUrl: "wss://fixture.invalid",
+    });
+    const { rerender, unmount } = renderActive();
+    const topic = "echotalk.speech_limit.v2";
+    const receive = h.listeners.get(topic)!;
+    const bytes = (text: string) => Uint8Array.from(new TextEncoder().encode(text));
+    const packet = { topic, from: h.agent, payload: bytes("agent-1:1") };
+    const absent = () => expect(screen.queryByText(voiceZh.speechLimit)).toBeNull();
+    act(() => {
+      receive({ ...packet, from: undefined });
+      receive({ ...packet, from: { ...h.agent } });
+      receive({ ...packet, topic: "agent_error" });
+      receive({ ...packet, topic: "echotalk.speech_limit.v1" });
+      for (const text of ["7", ":1", "agent-1:1:1", "agent-10:1", "\uFEFFagent-1:1"]) {
+        receive({ ...packet, payload: bytes(text) });
+      }
+      for (const text of ["", "0", "01", "+1", "1 ", "1\n", "1234567890", "{bad}"]) {
+        receive({ ...packet, payload: bytes("agent-1:" + text) });
+      }
+      receive({ ...packet, payload: Uint8Array.of(255) });
+      h.agent.kind = ParticipantKind.STANDARD;
+      receive(packet);
+      h.agent.kind = ParticipantKind.AGENT;
+      h.room.remoteParticipants.clear();
+      receive(packet);
+      h.room.remoteParticipants.set(h.agent.identity, h.agent);
+      h.room.name = "other";
+      receive(packet);
+      h.room.name = "sess-a";
+      h.room.state = "reconnecting";
+      receive(packet);
+      h.room.state = "connected";
+    });
+    absent();
+    act(() => receive(packet));
+    expect(screen.getByText(voiceZh.speechLimit)).toBeVisible();
+    expect(useAppStore.getState().connectionState).toBe("active");
+    expect(h.room.localParticipant.performRpc).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(5000);
+      receive(packet);
+      vi.advanceTimersByTime(1000);
+    });
+    absent();
+    act(() => receive(packet));
+    absent();
+    act(() => receive({ ...packet, payload: bytes("agent-1:2") }));
+    expect(screen.getByText(voiceZh.speechLimit)).toBeVisible();
+    h.agent.sid = "agent-2";
+    rerender(<ActiveConversation {...baseProps} />);
+    absent();
+    const current = h.listeners.get(topic)!;
+    const newPacket = { ...packet, payload: bytes("agent-2:1") };
+    act(() => receive(newPacket));
+    absent();
+    act(() => current(newPacket));
+    expect(screen.getByText(voiceZh.speechLimit)).toBeVisible();
+    act(() => {
+      vi.advanceTimersByTime(6000);
+    });
+    // Even if LiveKit has already resolved the old identity to the new object,
+    // the old sequence 7 must not suppress the real next sequence 2.
+    act(() => current({ ...packet, payload: bytes("agent-1:7") }));
+    absent();
+    act(() => current({ ...packet, payload: bytes("agent-2:2") }));
+    expect(screen.getByText(voiceZh.speechLimit)).toBeVisible();
+    rerender(<ActiveConversation {...baseProps} authorizedRevision={2} />);
+    act(() => h.listeners.get(topic)!(newPacket));
+    absent();
+    rerender(<ActiveConversation {...baseProps} sessionGen={2} />);
+    absent();
+    act(() => {
+      current({ ...packet, payload: bytes("agent-2:3") });
+      h.listeners.get(topic)!(newPacket);
+    });
+    absent();
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("DOM 顺序为状态卡、字幕、回答推荐，并且无音轨时不渲染可视化器", () => {
@@ -309,7 +459,7 @@ describe("R2-11 ActiveConversation header & layout", () => {
 
     const status = screen.getByText(zhCN.conversation.listening);
     const subtitles = screen.getByTestId("chat-subtitles");
-    const recommendations = screen.getByTestId("answer-recommendations");
+    const recommendations = screen.getByRole("region", { hidden: true });
 
     expect(screen.queryByTestId("bar-visualizer")).not.toBeInTheDocument();
     expect(status.compareDocumentPosition(subtitles) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(

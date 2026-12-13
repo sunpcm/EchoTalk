@@ -48,6 +48,65 @@ describe("assessment store", () => {
     expect(api.getAssessment).not.toHaveBeenCalled();
   });
 
+  it("keeps the goal refresh when an older analysis read finishes last", async () => {
+    let release!: (state: api.KnowledgeStateResponse[]) => void;
+    const skill: api.KnowledgeStateResponse = {
+      id: "s",
+      user_id: "u",
+      skill_id: "verb_tense_past",
+      skill_name: "Past",
+      skill_category: "grammar",
+      p_mastery: 0.001,
+      updated_at: "2026-12-12T00:00:00Z",
+      practice_successes: 1,
+    };
+    vi.mocked(api.getKnowledgeStates)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([skill]);
+    const earlier = useAssessmentStore.getState().fetchKnowledgeStates();
+    await useAssessmentStore.getState().fetchKnowledgeStates();
+    release([{ ...skill, practice_successes: 0 }]);
+    await earlier;
+    expect(useAssessmentStore.getState().knowledgeStates).toEqual([skill]);
+  });
+
+  it.each(["cancelled", "failed"])(
+    "keeps a valid dashboard read when the journal refresh is %s",
+    async (outcome) => {
+      const skill: api.KnowledgeStateResponse = {
+        skill_id: "verb_tense_past",
+        skill_category: "grammar",
+        skill_name: "Past",
+        practice_successes: 1,
+        correction_count: 0,
+      };
+      let finishHome!: (rows: api.KnowledgeStateResponse[]) => void;
+      const reads = vi.mocked(api.getKnowledgeStates).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishHome = resolve;
+        }),
+      );
+      const store = useAssessmentStore.getState();
+      const home = store.fetchKnowledgeStates();
+      if (outcome === "failed") reads.mockRejectedValueOnce(new api.ApiError(503, "unavailable"));
+      else reads.mockResolvedValueOnce([{ ...skill, practice_successes: 99 }]);
+      const controller = new AbortController();
+      const journal = store.fetchKnowledgeStates(() => true, controller.signal);
+      if (outcome === "cancelled") controller.abort();
+      await journal;
+      expect(useAssessmentStore.getState().knowledgeStates).toEqual([]);
+      finishHome([skill]);
+      await home;
+      expect(useAssessmentStore.getState().knowledgeStates).toEqual([skill]);
+      expect(reads).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("loads result resources in parallel after the job succeeds", async () => {
     const assessment = {
       id: "assessment-1",

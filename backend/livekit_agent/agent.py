@@ -146,9 +146,11 @@ def _build_custom_plugins(user_settings: UserSettings) -> dict[str, Any]:
     异常:
         PluginInitError: 任何预检失败、解密失败或 PluginFactory 校验失败
     """
+    runtime = _get_runtime_settings()
     resolved = CredentialResolver.resolve_custom(
         user_settings,
-        default_llm_model=_get_runtime_settings().DEFAULT_LLM_MODEL,
+        default_llm_model=runtime.DEFAULT_LLM_MODEL,
+        default_llm_provider=runtime.DEFAULT_LLM_PROVIDER,
     )
     return ProviderRegistry.from_custom(resolved)
 

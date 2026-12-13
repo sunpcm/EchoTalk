@@ -86,8 +86,17 @@ class SessionPlugins(dict[str, Any]):
     """
 
     def __init__(self, plugins: dict[str, Any], llm_factory: Callable):
+        from livekit_agent.platform_audio import MAX_STT_SECONDS, PlatformSTT
+
         super().__init__(plugins)
         self.hint_llm_factory = llm_factory
+        recognizer = self.get("stt")
+        if isinstance(recognizer, PlatformSTT):
+            detector = self["vad"]
+            if isinstance(detector, silero.VAD):
+                # Only platform STT needs to observe the entire rejection threshold.
+                detector.update_options(max_buffered_speech=MAX_STT_SECONDS + 1)
+            recognizer.bind_vad(detector)
 
 
 class PluginFactory:
@@ -156,12 +165,16 @@ class PluginFactory:
                 "LLM 模型名称为空。",
             )
         base_url = LLM_PROVIDER_BASE_URL[provider]
-        return lk_openai.LLM(
+        plugin = lk_openai.LLM(
             model=model.strip(),
             base_url=base_url,
             api_key=cleaned_key,
             temperature=temperature,
         )
+        # LiveKit creates and closes its own OpenAI/httpx client. Disable its
+        # redirect default before any prewarm, chat or hint can send a request.
+        plugin._client._client.follow_redirects = False
+        return plugin
 
     @staticmethod
     def create_tts(provider: str, api_key: str) -> cartesia.TTS:
@@ -183,6 +196,20 @@ class PluginFactory:
             )
         cleaned_key = _validate_api_key(api_key, f"TTS provider '{provider}'")
         return cartesia.TTS(api_key=cleaned_key)
+
+    @staticmethod
+    def create_platform_stt(provider: str, api_key: str) -> Any:
+        key = _validate_api_key(api_key, "平台 STT")
+        from livekit_agent.platform_audio import create_platform_stt
+
+        return create_platform_stt(provider, key)
+
+    @staticmethod
+    def create_platform_tts(provider: str, api_key: str) -> Any:
+        key = _validate_api_key(api_key, "平台 TTS")
+        from livekit_agent.platform_audio import create_platform_tts
+
+        return create_platform_tts(provider, key)
 
     @staticmethod
     def create_vad() -> silero.VAD:

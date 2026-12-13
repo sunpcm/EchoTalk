@@ -28,6 +28,11 @@ export type AssessmentLoadState =
   | "failed" // 分析任务最终失败，可人工重试
   | "error"; // 非 404 的真实错误
 
+export type RefreshPracticeSkills = (
+  isCurrent: () => boolean,
+  signal?: AbortSignal | null,
+) => Promise<KnowledgeStateResponse[]>;
+
 /** Store 类型定义 */
 interface AssessmentStore {
   /** 数据加载状态 */
@@ -56,12 +61,17 @@ interface AssessmentStore {
   /** 人工重试最终失败或超时任务 */
   retryFailedAnalysis: (sessionId: string) => Promise<void>;
   /** 获取知识状态（静默，失败不阻塞，支持可选 isCurrent 谓词） */
-  fetchKnowledgeStates: (isCurrent?: () => boolean) => Promise<void>;
+  fetchKnowledgeStates: (isCurrent?: () => boolean, signal?: AbortSignal) => Promise<void>;
+  /** 已达成专项时，弹窗与首页共用一次读取。错误交由手记显示并提供重试。 */
+  refreshPracticeSkills: RefreshPracticeSkills;
   /** 重置 store（新一轮对话时调用，必须递增操作代际且不重置为0） */
   reset: () => void;
 }
 
 let assessmentGeneration = 0;
+let knowledgeRequest = 0;
+// 只按成功写入的请求排序。手记半途关闭或读取失败时，首页初读仍可生效。
+let lastAppliedKnowledgeRequest = 0;
 
 function isNotFoundError(err: unknown): boolean {
   return (
@@ -73,7 +83,7 @@ function isNotFoundError(err: unknown): boolean {
   );
 }
 
-export const useAssessmentStore = create<AssessmentStore>((set) => ({
+export const useAssessmentStore = create<AssessmentStore>((set, get) => ({
   loadState: "idle",
   assessment: null,
   grammarErrors: [],
@@ -196,28 +206,29 @@ export const useAssessmentStore = create<AssessmentStore>((set) => ({
     }
   },
 
-  fetchKnowledgeStates: async (isCurrent?: () => boolean) => {
-    const gen = assessmentGeneration;
-
-    // knowledge 发送前核验
-    if (isCurrent && !isCurrent()) {
-      return;
-    }
-
+  fetchKnowledgeStates: async (isCurrent = () => true, signal) => {
     try {
-      const states = await getKnowledgeStates();
-
-      // knowledge 写入前核验
-      if (isCurrent && !isCurrent()) {
-        return;
-      }
-      if (assessmentGeneration !== gen) {
-        return;
-      }
-      set({ knowledgeStates: states });
+      await get().refreshPracticeSkills(isCurrent, signal);
     } catch {
-      // 知识状态加载失败不阻塞主流程
+      // 首页初次读取与会后轮询静默失败。
     }
+  },
+
+  refreshPracticeSkills: async (isCurrent, signal) => {
+    if (signal?.aborted || !isCurrent()) return [];
+    const gen = assessmentGeneration;
+    const request = ++knowledgeRequest;
+    const states = await getKnowledgeStates({ signal });
+    if (
+      !signal?.aborted &&
+      isCurrent() &&
+      gen === assessmentGeneration &&
+      request > lastAppliedKnowledgeRequest
+    ) {
+      lastAppliedKnowledgeRequest = request;
+      set({ knowledgeStates: states });
+    }
+    return states;
   },
 
   reset: () => {

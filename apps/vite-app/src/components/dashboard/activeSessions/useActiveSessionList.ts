@@ -21,6 +21,7 @@ export interface ActiveSessionList {
   loadingMore: boolean;
   loadMoreError: boolean;
   fetchActiveSessions: () => void;
+  refreshFirstPage: () => void;
   loadMore: () => void;
   /** 目标是否仍在当前已展示列表中。 */
   hasSession: (sessionId: string) => boolean;
@@ -40,6 +41,14 @@ export interface ActiveSessionList {
   invalidateOnUnmount: () => void;
 }
 
+export function isSessionActionInFlight(runtime: ActiveSessionsRuntime): boolean {
+  return (
+    runtime.endInFlight ||
+    runtime.resumeInFlight ||
+    isStartingConversationSession(useConversationStore.getState())
+  );
+}
+
 export function useActiveSessionList(
   runtimeRef: RefObject<ActiveSessionsRuntime>,
 ): ActiveSessionList {
@@ -49,14 +58,7 @@ export function useActiveSessionList(
         visibility: "unknown",
         online: null,
       },
-    isWriteBlocked: () => {
-      const runtime = runtimeRef.current;
-      return (
-        runtime.endInFlight ||
-        runtime.resumeInFlight ||
-        isStartingConversationSession(useConversationStore.getState())
-      );
-    },
+    isWriteBlocked: () => isSessionActionInFlight(runtimeRef.current),
   });
   const sessionsRef = useRef<SessionListItem[]>(query.sessions);
   sessionsRef.current = query.sessions;

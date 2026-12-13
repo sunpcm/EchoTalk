@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { DashboardProgress } from "./dashboard-progress";
 import { getDailyProgress, listSessions, type SessionListItem } from "@/lib/api";
 import {
   arePrincipalsEqual,
@@ -91,6 +92,7 @@ export function useDailyProgressQuery(): DailyProgressQueryView {
     ...createEmptyQueryState(),
     phase: "loading",
   }));
+  const dashboardProgress = useContext(DashboardProgress);
   const actionsRef = useRef<Actions | null>(null);
 
   useEffect(() => {
@@ -208,6 +210,7 @@ export function useDailyProgressQuery(): DailyProgressQueryView {
       loadMore: () => query.loadMore(),
     };
 
+    const unsubscribeProgress = dashboardProgress?.subscribe(refresh);
     const unsubscribeAuth = subscribeAuthSnapshot((nextSnapshot) => {
       if (disposed) return;
       const nextRevision = getAuthRevision();
@@ -250,12 +253,13 @@ export function useDailyProgressQuery(): DailyProgressQueryView {
       disposed = true;
       actionsRef.current = null;
       clearMidnight();
+      unsubscribeProgress?.();
       unsubscribeAuth();
       unsubscribeLifecycle();
       query.dispose();
       adapter.dispose();
     };
-  }, []);
+  }, [dashboardProgress]);
 
   let stats: DailyProgressStats | null = null;
   const sessions: SessionListItem[] = [];

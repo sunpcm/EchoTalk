@@ -197,8 +197,18 @@ async def test_get_grammar_errors_success():
         corrected="I went yesterday",
         error_type="verb_tense",
     )
+    real = MockGrammarError(
+        error_id=uuid.uuid4(),
+        session_id=session_id,
+        skill_tag="verb_tense_past",
+        original="I go",
+        corrected="I went",
+        error_type="tense",
+    )
+    real.source = "sgec"
+    real.is_synthetic = False
     mock_errors_result = MagicMock()
-    mock_errors_result.scalars.return_value.all.return_value = [error1]
+    mock_errors_result.scalars.return_value.all.return_value = [error1, real]
 
     mock_db.execute.side_effect = [mock_session_result, mock_errors_result]
     app.dependency_overrides[get_db] = lambda: mock_db
@@ -211,7 +221,14 @@ async def test_get_grammar_errors_success():
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 1
+        assert len(data) == 2
+        assert data[0]["practice"] is None
+        assert data[1]["practice"]["scenario_name"] == "yesterdays_trip"
+        assert (
+            data[1]["practice"]["goal_binding"]["material_id"]
+            == "mat_practice_verb_tense_past"
+        )
+        assert "I go" not in data[1]["practice"]["system_prompt_template"]
         assert data[0]["skill_tag"] == "tense"
         assert data[0]["original"] == "I go yesterday"
         assert data[0]["corrected"] == "I went yesterday"
@@ -257,7 +274,7 @@ async def test_get_knowledge_states():
     )
 
     mock_result = MagicMock()
-    mock_result.all.return_value = [(mock_state, mock_skill)]
+    mock_result.all.return_value = [(mock_state, mock_skill, None, None)]
 
     mock_db.execute.return_value = mock_result
     app.dependency_overrides[get_db] = lambda: mock_db

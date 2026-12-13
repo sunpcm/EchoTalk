@@ -2,7 +2,7 @@
  * 会话（sessions）相关 API 与类型。
  */
 
-import type { ApiRequestOptions, ApiSchemas, WithRequired } from "./client";
+import type { ApiRequestOptions, ApiSchemas, GuardedRequestOptions, WithRequired } from "./client";
 import { request } from "./client";
 import { getZonedWeekWindows } from "../localDayWindow";
 import {
@@ -79,7 +79,8 @@ export type CreateSessionBody = Omit<
   scenario_name?: string;
 };
 
-export interface CreateSessionOptions extends ApiRequestOptions {
+export interface CreateSessionOptions extends GuardedRequestOptions {
+  readonly idempotencyKey?: string;
   readonly goalBinding?: SessionGoalBindingInput;
   readonly speakingDifficulty?: SpeakingDifficulty;
   readonly scenarioName?: string;
@@ -105,10 +106,30 @@ export function createSession(
     if (options?.speakingDifficulty) body.speaking_difficulty = options.speakingDifficulty;
     if (options?.scenarioName) body.scenario_name = options.scenarioName;
   }
+  const key = options?.idempotencyKey;
+  if (key !== undefined) validateUuid(key, "idempotencyKey");
   return request<Session>("/sessions", {
+    ...(key !== undefined ? { headers: { "Idempotency-Key": key } } : {}),
     method: "POST",
     body: JSON.stringify(body),
     signal: options?.signal,
+    canSend: options?.canSend,
+  });
+}
+
+/** 只取消同一创建意图且尚未签发令牌的会话。 */
+export async function cancelSessionStart(
+  sessionId: string,
+  idempotencyKey: string,
+  options?: GuardedRequestOptions,
+): Promise<Session> {
+  validateUuid(sessionId, "sessionId");
+  validateUuid(idempotencyKey, "idempotencyKey");
+  return request<Session>(`/sessions/${sessionId}/cancel-start`, {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    signal: options?.signal,
+    canSend: options?.canSend,
   });
 }
 
@@ -116,16 +137,18 @@ export function createSession(
 export async function getSessionToken(
   sessionId: string,
   owner?: CallLeaseOwner,
-  options?: ApiRequestOptions,
+  options?: GuardedRequestOptions,
 ): Promise<TokenResponse> {
   if (owner === undefined) {
     return request<TokenResponse>(`/sessions/${sessionId}/token`, {
       signal: options?.signal,
+      canSend: options?.canSend,
     });
   }
   validateUuid(sessionId, "sessionId");
   const validatedOwner = validateCallLeaseOwner(owner);
   return request<TokenResponse>(`/sessions/${sessionId}/token`, {
+    canSend: options?.canSend,
     headers: {
       "X-Call-Device-Id": validatedOwner.device_id,
       "X-Call-Generation": String(validatedOwner.generation),

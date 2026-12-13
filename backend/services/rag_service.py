@@ -11,6 +11,7 @@ from services.material_catalog import (
     CatalogMaterial,
     get_material_catalog,
 )
+from services.practice_goals import PRACTICE_SKILLS
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +44,15 @@ def retrieve_materials(
     weak_skills: list[str],
     target_level: str = "B1",
     top_k: int = 3,
+    *,
+    preferred_skill: str | None = None,
+    include_practice: bool = True,
 ) -> list[RetrievedMaterial]:
     """
     Return deterministic materials within Krashen's ``target`` to ``target + 1`` range.
 
-    Primary-skill matches rank first, followed by the number of distinct matching
+    A requested weakest skill takes precedence within the allowed range.
+    Primary-skill matches then rank first, followed by the number of distinct matching
     skill tags, explicit catalog priority, and id. If no skill matches, the same
     ordering still provides a stable priority/id fallback within the CEFR range.
     """
@@ -68,8 +73,21 @@ def retrieve_materials(
         material
         for material in get_material_catalog()
         if current_numeric <= material.cefr_numeric <= upper_numeric
+        and (include_practice or not material.id.startswith("mat_practice_"))
     ]
     ranked = sorted(candidates, key=lambda item: _rank_key(item, unique_weak_skills))
+    if preferred_skill in unique_weak_skills:
+        # Keep the existing order within each group and reserve the first
+        # position for the learner's actual weakest skill when possible.
+        ranked.sort(
+            key=lambda item: (
+                not any(
+                    PRACTICE_SKILLS.get(goal.goal_id) == preferred_skill
+                    for goal in item.goals or ()
+                ),
+                preferred_skill not in item.skill_tags,
+            )
+        )
     selected = ranked[:top_k]
 
     logger.info(

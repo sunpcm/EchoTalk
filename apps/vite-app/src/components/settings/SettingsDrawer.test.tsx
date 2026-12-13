@@ -5,6 +5,7 @@ import type { UserSettingsResponse } from "@/lib/api";
 import * as authModule from "@/lib/auth";
 import { zhCN } from "@/i18n/zh-CN";
 import { useSettingsStore } from "@/store/settings";
+import { ApiRequestTimeoutError } from "@/lib/apiRequestTimeout";
 import { SettingsDrawer } from "./SettingsDrawer";
 import * as settingsPayloadModule from "./settingsPayload";
 import { clearDiagnosticBuffer, getDiagnosticSnapshot, logDiagnostic } from "@/lib/diagnostics";
@@ -214,9 +215,7 @@ describe("SettingsDrawer Component", () => {
       rerender(<SettingsDrawer open={false} onClose={vi.fn()} />);
       rerender(<SettingsDrawer open={true} onClose={vi.fn()} />);
       expect(screen.getByRole("status")).toBeEmptyDOMElement();
-      expect(screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" })).toHaveValue(
-        "synthetic-draft-key-canary",
-      );
+      expect(screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" })).toHaveValue("");
       expect(updateSettings).not.toHaveBeenCalled();
     } finally {
       if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
@@ -233,6 +232,10 @@ describe("SettingsDrawer Component", () => {
     expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledTimes(1);
     expect(document.body.style.overflow).toBe("hidden");
 
+    // nearest 对齐时，滚动区要为输入框焦点环和亚像素取整留出空间。
+    const input = screen.getByLabelText(t.apiKey, { selector: "#stt-key-input" });
+    expect(input.closest(".overflow-y-auto")).toHaveClass("scroll-py-1");
+
     unmount();
 
     expect(document.body.style.overflow).toBe("");
@@ -248,7 +251,7 @@ describe("SettingsDrawer Component", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("runs dialog lifecycle only on open transitions and keeps the draft across theme changes and close/reopen", () => {
+  it("runs dialog lifecycle only on open transitions and keeps the draft across theme changes only until close", () => {
     const settings = makeSettings();
     const { fetchSettings, updateSettings } = installStore(settings);
     const { rerender } = render(<SettingsDrawer open={true} onClose={vi.fn()} />);
@@ -271,9 +274,7 @@ describe("SettingsDrawer Component", () => {
     rerender(<SettingsDrawer open={true} onClose={vi.fn()} />);
 
     expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" })).toHaveValue(
-      "draft-key",
-    );
+    expect(screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" })).toHaveValue("");
     expect(fetchSettings).toHaveBeenCalledTimes(2);
     expect(updateSettings).not.toHaveBeenCalled();
   });
@@ -391,6 +392,9 @@ describe("SettingsDrawer Component", () => {
 
     expect(buildSpy).toHaveBeenCalledTimes(1);
     expect(buildSpy).toHaveBeenCalledWith({
+      voicePreset: "custom",
+      voiceRevision: 0,
+      platformKey: "",
       isCustomMode: true,
       sttProvider: "deepgram",
       llmProvider: "siliconflow",
@@ -402,6 +406,8 @@ describe("SettingsDrawer Component", () => {
     });
     expect(updateSettings).toHaveBeenCalledWith({
       is_custom_mode: true,
+      voice_revision: 0,
+      voice_preset: "custom",
       stt_provider: "deepgram",
       llm_provider: "siliconflow",
       tts_provider: "cartesia",
@@ -413,13 +419,13 @@ describe("SettingsDrawer Component", () => {
     await resolveDeferred(pending, { success: true });
   });
 
-  it("trims custom-mode-off payload to is_custom_mode only", () => {
+  it("sends the managed mode and defaults a missing voice revision to zero", () => {
     const { updateSettings } = installStore(makeSettings({ is_custom_mode: false }));
 
     render(<SettingsDrawer open={true} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: t.save }));
 
-    expect(updateSettings).toHaveBeenCalledWith({ is_custom_mode: false });
+    expect(updateSettings).toHaveBeenCalledWith({ is_custom_mode: false, voice_revision: 0 });
   });
 
   it("gives every repeated error its own full three-second timer", async () => {
@@ -436,7 +442,7 @@ describe("SettingsDrawer Component", () => {
     render(<SettingsDrawer open={true} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: t.save }));
     await resolveDeferred(first, { success: false, error: "first-error" });
-    expect(screen.getByText("first-error")).toBeInTheDocument();
+    expect(screen.getByText(t.saveError)).toBeInTheDocument();
 
     act(() => {
       vi.advanceTimersByTime(1000);
@@ -444,17 +450,17 @@ describe("SettingsDrawer Component", () => {
 
     fireEvent.click(screen.getByRole("button", { name: t.save }));
     await resolveDeferred(second, { success: false, error: "second-error" });
-    expect(screen.getByText("second-error")).toBeInTheDocument();
+    expect(screen.getByText(t.saveError)).toBeInTheDocument();
 
     act(() => {
       vi.advanceTimersByTime(2999);
     });
-    expect(screen.getByText("second-error")).toBeInTheDocument();
+    expect(screen.getByText(t.saveError)).toBeInTheDocument();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(screen.queryByText("second-error")).toBeNull();
+    expect(screen.queryByText(t.saveError)).toBeNull();
   });
 
   it("keeps the current success notice for two seconds", async () => {
@@ -550,13 +556,13 @@ describe("SettingsDrawer Component", () => {
       staleResult: { success: false, error: "old-error" },
       currentResult: { success: true },
       currentText: t.saveSuccess,
-      staleText: "old-error",
+      staleText: t.saveError,
     },
     {
       name: "an old success",
       staleResult: { success: true },
       currentResult: { success: false, error: "current-error" },
-      currentText: "current-error",
+      currentText: t.saveError,
       staleText: t.saveSuccess,
     },
   ])(
@@ -628,7 +634,7 @@ describe("SettingsDrawer Component", () => {
 
     fireEvent.click(screen.getByRole("button", { name: t.save }));
     await resolveDeferred(next, { success: false, error: "next-error" });
-    expect(screen.getByText("next-error")).toBeInTheDocument();
+    expect(screen.getByText(t.saveError)).toBeInTheDocument();
   });
 
   it("keeps a current logout failure until the next operation while ignoring a prior-cycle failure", async () => {
@@ -662,12 +668,545 @@ describe("SettingsDrawer Component", () => {
     expect(screen.queryByText(t.logoutError)).toBeNull();
   });
 
-  it("keeps the store-level error as the existing bottom error surface", () => {
-    installStore(makeSettings(), { error: "store-error" });
+  it("only surfaces safe load errors and prevents saving an unavailable snapshot", () => {
+    installStore(null, { error: "store-error" });
 
     render(<SettingsDrawer open={true} onClose={vi.fn()} />);
 
-    expect(screen.getByText("store-error")).toBeInTheDocument();
+    expect(screen.queryByText("store-error")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(t.loadError);
+    expect(screen.queryByRole("button", { name: t.save })).toBeNull();
+  });
+
+  it.each([
+    ["siliconflow", "openrouter"],
+    ["openrouter", "siliconflow"],
+  ] as const)(
+    "requires a new LLM key from %s to %s and restores only the saved binding",
+    async (from, to) => {
+      const { updateSettings } = installStore(
+        makeSettings({
+          llm_provider: from,
+          has_llm_key: true,
+          llm_status: "verified",
+          stt_status: "unconfigured",
+        }),
+      );
+      render(<SettingsDrawer open onClose={vi.fn()} />);
+      const select = screen.getByLabelText(t.llmProvider);
+      const key = () => screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" });
+      const model = screen.getByLabelText(t.llmModel);
+      const save = screen.getByRole("button", { name: t.save });
+      expect(screen.getByRole("radio", { name: t.plans.custom })).toBeChecked();
+      expect(key()).toHaveAttribute("placeholder", t.apiKeyConfiguredPlaceholder);
+      fireEvent.change(key(), { target: { value: "unsaved-old" } });
+      fireEvent.change(model, { target: { value: "unsaved/model" } });
+      expect(screen.queryByText(t.statusVerified)).toBeNull();
+      fireEvent.change(select, { target: { value: to } });
+      expect(model).toHaveValue("");
+      expect(key()).toHaveValue("");
+      expect(key()).toBeRequired();
+      expect(key()).toHaveAttribute("placeholder", t.apiKeyPlaceholder);
+      expect(screen.queryByText(t.statusVerified)).toBeNull();
+      fireEvent.change(key(), { target: { value: "   " } });
+      fireEvent.click(save);
+      expect(screen.getByRole("alert")).toHaveTextContent(t.newLlmRequired);
+      expect(updateSettings).not.toHaveBeenCalled();
+      fireEvent.change(key(), { target: { value: "unsaved-new" } });
+      fireEvent.change(select, { target: { value: from } });
+      expect(key()).toHaveValue("");
+      expect(model).toHaveValue("test-model-1");
+      expect(screen.getByText(t.statusVerified)).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(save);
+      expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+      expect(updateSettings).toHaveBeenLastCalledWith({
+        is_custom_mode: true,
+        voice_revision: 0,
+        voice_preset: "custom",
+        stt_provider: "deepgram",
+        llm_provider: from,
+        tts_provider: "cartesia",
+        llm_model: "test-model-1",
+      });
+      fireEvent.change(select, { target: { value: to } });
+      expect(screen.queryByText(t.saveSuccess)).toBeNull();
+      fireEvent.change(key(), { target: { value: " fresh " } });
+      fireEvent.click(save);
+      expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+      expect(updateSettings).toHaveBeenLastCalledWith({
+        is_custom_mode: true,
+        voice_revision: 0,
+        voice_preset: "custom",
+        stt_provider: "deepgram",
+        llm_provider: to,
+        tts_provider: "cartesia",
+        llm_key: "fresh",
+      });
+      expect(key()).toHaveValue("");
+    },
+  );
+
+  it.each([
+    ["siliconflow", "openrouter"],
+    ["openrouter", "siliconflow"],
+  ] as const)(
+    "isolates %s and %s with the real store through rejected and accepted saves",
+    async (from, to) => {
+      vi.mocked(authModule.getAuthSnapshot).mockReturnValue({
+        state: "authenticated",
+        principal: { issuer: "urn:echotalk:auth:dev", subject: "settings-user" },
+      });
+      const initial = makeSettings({
+        voice_revision: 4,
+        voice_preset: from,
+        has_platform_key: true,
+        platform_status: "verified",
+        is_custom_verified: true,
+      });
+      installStore(initial, { updateSettings: originalUpdateSettings });
+      const update = vi
+        .mocked(api.updateUserSettings)
+        .mockRejectedValueOnce(
+          new api.ApiError(422, t.rejected, { detail: "untrusted-synthetic-secret" }),
+        )
+        .mockResolvedValueOnce({ ...initial, voice_preset: to, voice_revision: 5 })
+        .mockResolvedValueOnce({ ...initial, voice_preset: to, voice_revision: 6 });
+      const { rerender } = render(<SettingsDrawer open onClose={vi.fn()} />);
+      const choose = (preset: keyof typeof t.plans) =>
+        fireEvent.click(screen.getByRole("radio", { name: t.plans[preset] }));
+      const key = () => screen.getByLabelText(new RegExp(t.platformKey));
+      const save = () => fireEvent.click(screen.getByRole("button", { name: t.save }));
+      expect(screen.getByText(t.accountVerified)).toBeVisible();
+      expect(key()).toHaveAttribute("type", "password");
+      expect(key()).not.toBeRequired();
+      fireEvent.change(key(), { target: { value: "unsaved-platform" } });
+      expect(screen.queryByText(t.accountVerified)).toBeNull();
+      choose(to);
+      expect(screen.queryByText(t.accountVerified)).toBeNull();
+      expect(key()).toBeRequired();
+      expect(key()).toHaveValue("");
+      expect(screen.queryByLabelText(t.llmModel)).toBeNull();
+      save();
+      expect(update).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert")).toHaveTextContent(t.platformRequired);
+      fireEvent.change(key(), { target: { value: "untrusted-synthetic-secret" } });
+      save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(t.rejected);
+      expect(document.body).not.toHaveTextContent("untrusted-synthetic-secret");
+      expect(key()).toHaveValue("");
+      expect(useSettingsStore.getState().settings).toEqual(initial);
+      choose(from);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText(t.accountVerified)).toBeVisible();
+      choose(to);
+      fireEvent.change(key(), { target: { value: " synthetic-retry " } });
+      save();
+      expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+      expect(update).toHaveBeenLastCalledWith({
+        is_custom_mode: true,
+        voice_preset: to,
+        voice_revision: 4,
+        platform_key: "synthetic-retry",
+      });
+      expect(key()).toHaveValue("");
+      expect(key()).not.toBeRequired();
+      expect(screen.getByText(t.accountVerified)).toBeVisible();
+      save();
+      expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+      expect(update).toHaveBeenLastCalledWith({
+        is_custom_mode: true,
+        voice_preset: to,
+        voice_revision: 5,
+      });
+      fireEvent.change(key(), { target: { value: "discard-on-close" } });
+      rerender(<SettingsDrawer open={false} onClose={vi.fn()} />);
+      rerender(<SettingsDrawer open onClose={vi.fn()} />);
+      expect(key()).toHaveValue("");
+      expect(update).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("requires the first platform key even when the same LLM is verified and clears hidden drafts", async () => {
+    const { updateSettings } = installStore(
+      makeSettings({ has_llm_key: true, llm_status: "verified" }),
+    );
+    render(<SettingsDrawer open onClose={vi.fn()} />);
+    const choose = (preset: keyof typeof t.plans) =>
+      fireEvent.click(screen.getByRole("radio", { name: t.plans[preset] }));
+    const save = screen.getByRole("button", { name: t.save });
+    fireEvent.change(screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" }), {
+      target: { value: "role-draft" },
+    });
+    choose("siliconflow");
+    const key = screen.getByLabelText(new RegExp(t.platformKey));
+    expect(key).toHaveAccessibleDescription(expect.stringContaining(t.verification));
+    expect(key).toHaveValue("");
+    fireEvent.change(key, { target: { value: "  " } });
+    fireEvent.click(save);
+    expect(updateSettings).not.toHaveBeenCalled();
+    fireEvent.change(key, { target: { value: "two parts" } });
+    fireEvent.click(save);
+    expect(screen.getByRole("alert")).toHaveTextContent(t.invalidPlatformKey);
+    expect(updateSettings).not.toHaveBeenCalled();
+    fireEvent.change(key, { target: { value: "platform-draft" } });
+    choose("custom");
+    expect(screen.getByLabelText(t.apiKey, { selector: "#llm-key-input" })).toHaveValue("");
+    fireEvent.click(save);
+    expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+    expect(updateSettings).toHaveBeenCalledWith({
+      is_custom_mode: true,
+      voice_revision: 0,
+      voice_preset: "custom",
+      stt_provider: "deepgram",
+      llm_provider: "siliconflow",
+      llm_model: "test-model-1",
+      tts_provider: "cartesia",
+    });
+  });
+
+  it("keeps the saved platform separate when switching to managed or advanced", async () => {
+    const { updateSettings } = installStore(
+      makeSettings({
+        voice_preset: "openrouter",
+        has_platform_key: true,
+        platform_status: "error",
+        has_llm_key: true,
+        llm_status: "verified",
+        has_tts_key: true,
+        tts_status: "verified",
+      }),
+    );
+    render(<SettingsDrawer open onClose={vi.fn()} />);
+    expect(screen.getByText(t.statusError)).toBeVisible();
+    expect(screen.getByLabelText(new RegExp(t.platformKey))).toBeRequired();
+    fireEvent.click(screen.getByRole("button", { name: t.save }));
+    expect(screen.getByRole("alert")).toHaveTextContent(t.replacePlatform);
+    expect(updateSettings).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(new RegExp(t.platformKey)), {
+      target: { value: "discard-on-toggle" },
+    });
+    const toggle = screen.getByRole("switch");
+    fireEvent.click(toggle);
+    expect(screen.queryByLabelText(new RegExp(t.platformKey))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t.save }));
+    expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+    expect(updateSettings).toHaveBeenCalledWith({ is_custom_mode: false, voice_revision: 0 });
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText(new RegExp(t.platformKey))).toHaveValue("");
+    fireEvent.click(screen.getByRole("radio", { name: t.plans.custom }));
+    expect(screen.getByText(t.switchToCustom)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: t.save }));
+    expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      is_custom_mode: true,
+      voice_revision: 0,
+      voice_preset: "custom",
+      stt_provider: "deepgram",
+      llm_provider: "siliconflow",
+      llm_model: "test-model-1",
+      tts_provider: "cartesia",
+    });
+  });
+
+  it("protects the platform when the retained combination lacks verified keys", async () => {
+    const { updateSettings } = installStore(
+      makeSettings({
+        voice_preset: "siliconflow",
+        has_platform_key: true,
+        platform_status: "verified",
+      }),
+    );
+    render(<SettingsDrawer open onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: t.plans.custom }));
+    const save = screen.getByRole("button", { name: t.save });
+    fireEvent.click(save);
+    expect(screen.getByRole("alert")).toHaveTextContent(t.missingRoles);
+    expect(updateSettings).not.toHaveBeenCalled();
+    for (const role of ["llm", "tts"]) {
+      const key = screen.getByLabelText(t.apiKey, { selector: "#" + role + "-key-input" });
+      expect(key).toBeRequired();
+      fireEvent.change(key, { target: { value: "new-" + role } });
+    }
+    fireEvent.click(save);
+    expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      is_custom_mode: true,
+      voice_revision: 0,
+      voice_preset: "custom",
+      stt_provider: "deepgram",
+      llm_provider: "siliconflow",
+      llm_model: "test-model-1",
+      tts_provider: "cartesia",
+      llm_key: "new-llm",
+      tts_key: "new-tts",
+    });
+  });
+
+  it("does not re-fetch or show an old verified badge when reopening during a save", () => {
+    const { fetchSettings } = installStore(
+      makeSettings({
+        voice_preset: "openrouter",
+        has_platform_key: true,
+        platform_status: "verified",
+      }),
+      { saving: true },
+    );
+    render(<SettingsDrawer open onClose={vi.fn()} />);
+    expect(fetchSettings).not.toHaveBeenCalled();
+    expect(screen.queryByText(t.accountVerified)).toBeNull();
+    expect(screen.getByRole("switch")).toBeDisabled();
+    expect(screen.getByRole("radio", { name: t.plans.siliconflow })).toBeDisabled();
+    expect(screen.getByLabelText(new RegExp(t.platformKey))).toBeDisabled();
+  });
+
+  describe("voice revision and reload recovery with the real store", () => {
+    const advanced = makeSettings({
+      voice_preset: "custom",
+      voice_revision: 12,
+      is_custom_verified: true,
+      has_llm_key: true,
+      llm_status: "verified",
+      has_tts_key: true,
+      tts_status: "verified",
+    });
+    const platform = {
+      ...advanced,
+      voice_revision: 13,
+      voice_preset: "openrouter",
+      has_platform_key: true,
+      platform_status: "verified",
+    } as const;
+    const get = vi.mocked(api.getUserSettings);
+    const put = vi.mocked(api.updateUserSettings);
+    const save = () => screen.getByRole("button", { name: t.save });
+    const reload = () => screen.getByRole("button", { name: t.reloadSettings });
+    const plan = (name: keyof typeof t.plans) => screen.getByRole("radio", { name: t.plans[name] });
+    const key = () => screen.getByLabelText(new RegExp(t.platformKey));
+
+    beforeEach(() => {
+      vi.mocked(authModule.getAuthSnapshot).mockReturnValue({
+        state: "authenticated",
+        principal: { issuer: "urn:echotalk:auth:dev", subject: "settings-user" },
+      });
+      get.mockReset();
+      put.mockReset();
+      installStore(advanced, {
+        fetchSettings: originalFetchSettings,
+        updateSettings: originalUpdateSettings,
+      });
+    });
+
+    it("blocks a cached advanced snapshot on failed GET and only removes the platform on explicit re-selection", async () => {
+      get.mockRejectedValueOnce(new Error("load-canary")).mockResolvedValueOnce(platform);
+      put.mockResolvedValueOnce({ ...advanced, voice_revision: 14 });
+      render(<SettingsDrawer open onClose={vi.fn()} />);
+      expect(await screen.findByRole("alert")).toHaveTextContent(t.loadError);
+      expect(screen.queryByRole("button", { name: t.save })).toBeNull();
+      expect(screen.queryByLabelText(t.llmModel)).toBeNull();
+      expect(document.body).not.toHaveTextContent("load-canary");
+      expect(put).not.toHaveBeenCalled();
+      fireEvent.click(reload());
+      expect(await screen.findByRole("radio", { name: t.plans.openrouter })).toBeChecked();
+      expect(key()).toHaveValue("");
+      expect(put).not.toHaveBeenCalled();
+      fireEvent.click(plan("custom"));
+      expect(screen.getByText(t.switchToCustom)).toBeVisible();
+      fireEvent.click(save());
+      expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+      expect(put).toHaveBeenCalledTimes(1);
+      expect(put).toHaveBeenCalledWith({
+        is_custom_mode: true,
+        voice_revision: 13,
+        voice_preset: "custom",
+        stt_provider: "deepgram",
+        llm_provider: "siliconflow",
+        tts_provider: "cartesia",
+        llm_model: "test-model-1",
+      });
+    });
+
+    it("waits for the pending PUT on reopen, then reads again before another save", async () => {
+      const pending = deferred<UserSettingsResponse>();
+      const refresh = deferred<UserSettingsResponse>();
+      get.mockResolvedValueOnce(advanced).mockReturnValueOnce(refresh.promise);
+      put.mockReturnValueOnce(pending.promise);
+      const { rerender } = render(<SettingsDrawer open onClose={vi.fn()} />);
+      fireEvent.click(await screen.findByRole("radio", { name: t.plans.openrouter }));
+      fireEvent.change(key(), { target: { value: "lost-canary" } });
+      fireEvent.click(save());
+      expect(put).toHaveBeenCalledWith({
+        voice_preset: "openrouter",
+        is_custom_mode: true,
+        platform_key: "lost-canary",
+        voice_revision: 12,
+      });
+      rerender(<SettingsDrawer open={false} onClose={vi.fn()} />);
+      rerender(<SettingsDrawer open onClose={vi.fn()} />);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: t.saving })).toBeDisabled();
+      await rejectDeferred(pending, new ApiRequestTimeoutError());
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("button", { name: t.save })).toBeNull();
+      expect(put).toHaveBeenCalledTimes(1);
+      await resolveDeferred(refresh, platform);
+      expect(plan("openrouter")).toBeChecked();
+      expect(key()).toHaveValue("");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(put).toHaveBeenCalledTimes(1);
+      expect(save()).toBeEnabled();
+      expect(screen.queryByText(t.switchToCustom)).toBeNull();
+    });
+
+    it.each([
+      [new api.ApiError(409, "conflict-canary"), t.voiceConflict],
+      [new ApiRequestTimeoutError(), t.voiceUnknown],
+    ] as const)(
+      "keeps recovery visible after %s, even if retrying GET fails",
+      async (error, message) => {
+        get
+          .mockResolvedValueOnce(advanced)
+          .mockRejectedValueOnce(new Error("offline"))
+          .mockResolvedValueOnce(platform);
+        put.mockRejectedValueOnce(error).mockResolvedValueOnce({ ...platform, voice_revision: 14 });
+        render(<SettingsDrawer open onClose={vi.fn()} />);
+        fireEvent.change(await screen.findByLabelText(t.llmModel), {
+          target: { value: "draft/model" },
+        });
+        fireEvent.click(save());
+        expect(await screen.findByRole("alert")).toHaveTextContent(message);
+        expect(put).toHaveBeenCalledWith({
+          voice_preset: "custom",
+          voice_revision: 12,
+          is_custom_mode: true,
+          stt_provider: "deepgram",
+          llm_provider: "siliconflow",
+          tts_provider: "cartesia",
+          llm_model: "draft/model",
+        });
+        expect(screen.queryByRole("button", { name: t.save })).toBeNull();
+        fireEvent.click(reload());
+        expect(await screen.findByRole("alert")).toHaveTextContent(t.loadError);
+        expect(screen.queryByRole("button", { name: t.save })).toBeNull();
+        expect(put).toHaveBeenCalledTimes(1);
+        fireEvent.click(reload());
+        expect(await screen.findByRole("radio", { name: t.plans.openrouter })).toBeChecked();
+        expect(put).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("alert")).toBeNull();
+        fireEvent.click(save());
+        expect(await screen.findByText(t.saveSuccess)).toBeVisible();
+        expect(put).toHaveBeenLastCalledWith({
+          voice_preset: "openrouter",
+          voice_revision: 13,
+          is_custom_mode: true,
+        });
+        expect(get).toHaveBeenCalledTimes(3);
+      },
+    );
+
+    it("keeps the captured version through theme-only sync and uses the new version after managed save", async () => {
+      vi.useFakeTimers();
+      get.mockResolvedValueOnce(advanced);
+      put
+        .mockResolvedValueOnce({ ...platform, theme: "cool", voice_revision: 35 })
+        .mockResolvedValueOnce({ ...advanced, is_custom_mode: false, voice_revision: 13 })
+        .mockResolvedValueOnce({ ...advanced, voice_revision: 14 });
+      await act(async () => {
+        render(<SettingsDrawer open onClose={vi.fn()} />);
+      });
+      fireEvent.click(screen.getByRole("radio", { name: t.themeCool + t.themeTitle }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(put).toHaveBeenNthCalledWith(1, { theme: "cool" });
+      expect(plan("custom")).toBeChecked();
+      fireEvent.click(screen.getByRole("switch"));
+      await act(async () => {
+        fireEvent.click(save());
+      });
+      expect(put).toHaveBeenNthCalledWith(2, { is_custom_mode: false, voice_revision: 12 });
+      fireEvent.click(screen.getByRole("switch"));
+      await act(async () => {
+        fireEvent.click(save());
+      });
+      expect(put).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ voice_preset: "custom", voice_revision: 13 }),
+      );
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("shows a local update instruction for an ambiguous legacy LLM key instead of the response text", async () => {
+    const client = await import("@/lib/api/client");
+    const settingsApi = await import("@/lib/api/settings");
+    vi.spyOn(client, "request").mockRejectedValueOnce(
+      new client.ApiError(422, "private-canary", {
+        detail: { code: "voice_client_update_required", message: "private-canary" },
+      }),
+    );
+    await expect(settingsApi.updateUserSettings({ llm_key: "sentinel" })).rejects.toMatchObject({
+      status: 422,
+      message: t.clientUpdateRequired,
+      data: undefined,
+    });
+  });
+
+  it.each([
+    [{ platform: "auth_error" }, "平台认证失败"],
+    [{ platform: "rate_limited" }, "验证请求过于频繁"],
+    [{ tts: "timeout" }, "语音合成验证超时"],
+    [{ stt: "network_error" }, "语音识别验证服务暂时无法连接"],
+    [{ llm: "provider_error" }, "对话模型验证未完成"],
+    [{ stt: "timeout", llm: "auth_error" }, "对话模型认证失败"],
+    [{ other: "auth_error" }, t.rejected],
+    [{ platform: "unknown-secret-canary" }, t.rejected],
+  ] as const)("shows only the local validation guidance for %o", async (providers, expected) => {
+    const client = await import("@/lib/api/client");
+    const settingsApi = await import("@/lib/api/settings");
+    vi.mocked(authModule.getAuthSnapshot).mockReturnValue({
+      state: "authenticated",
+      principal: { issuer: "urn:echotalk:auth:dev", subject: "settings-user" },
+    });
+    const original = makeSettings({ voice_preset: "siliconflow", voice_revision: 1 });
+    installStore(original, { updateSettings: originalUpdateSettings });
+    vi.mocked(api.updateUserSettings).mockImplementationOnce(settingsApi.updateUserSettings);
+    const submit = vi.spyOn(client, "request").mockRejectedValueOnce(
+      new client.ApiError(422, "unknown-secret-canary", {
+        detail: { code: "provider_key_validation_failed", providers, input: "canary" },
+      }),
+    );
+    const calls = submit.mock.calls.length;
+    render(<SettingsDrawer open onClose={vi.fn()} />);
+    const key = screen.getByLabelText(new RegExp(t.platformKey));
+    fireEvent.change(key, { target: { value: "submitted-key-canary" } });
+    fireEvent.click(screen.getByRole("button", { name: t.save }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+    expect(key).toHaveValue("");
+    expect(document.body).not.toHaveTextContent("canary");
+    expect(useSettingsStore.getState().error).not.toContain("canary");
+    expect(useSettingsStore.getState().settings).toEqual(original);
+    expect(submit.mock.calls.length - calls).toBe(1);
+  });
+
+  it("sanitizes rejected settings at the API boundary before the store can retain the error", async () => {
+    const client = await import("@/lib/api/client");
+    const settingsApi = await import("@/lib/api/settings");
+    const untrusted = "mock-echo-canary";
+    vi.spyOn(client, "request").mockRejectedValueOnce(
+      new client.ApiError(422, untrusted, { detail: { input: untrusted } }),
+    );
+    await expect(
+      settingsApi.updateUserSettings({
+        is_custom_mode: true,
+        voice_preset: "openrouter",
+        platform_key: untrusted,
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      message: t.rejected,
+      data: undefined,
+    });
   });
 
   it("renders the confirmed literal settings dialog and heading name", () => {

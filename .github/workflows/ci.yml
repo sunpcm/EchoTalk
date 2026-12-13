@@ -49,8 +49,9 @@ jobs:
       - name: Lint
         run: pnpm exec turbo run lint --force
 
-      - name: Typecheck
-        run: pnpm exec turbo run typecheck --force
+      # The only typed workspace runs tsc --noEmit before Vite in its build script.
+      - name: Typecheck and build
+        run: pnpm exec turbo run build --force
 
       - name: Test (Vitest)
         run: pnpm --filter vite-app test
@@ -60,9 +61,6 @@ jobs:
 
       - name: Test (Fake API)
         run: pnpm --filter vite-app test:fake-api
-
-      - name: Build
-        run: pnpm exec turbo run build --force
 
       - name: Verify preinstalled Playwright browsers
         run: |

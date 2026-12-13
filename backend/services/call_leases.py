@@ -18,6 +18,7 @@ from config import settings
 from models.call_lease import CallLease, CallLeaseState
 from models.session import Session, SessionStatus
 from models.user import User
+from services.session_admission import get_active_session_or_raise
 
 logger = logging.getLogger(__name__)
 
@@ -148,35 +149,26 @@ async def claim_call_lease(
     await lock_user_for_call_lease(db, user_id)
 
     # 2. 校验 session 必须属于当前用户且为 active
-    session_stmt = select(Session).where(
-        Session.id == session_id,
-        Session.user_id == user_id,
+    session = await get_active_session_or_raise(
+        db, session_id, user_id, "会话已结束，无法占用", for_update=True
     )
-    session = (await db.execute(session_stmt)).scalar_one_or_none()
-    if session is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    if session.status != SessionStatus.active:
-        raise HTTPException(status_code=400, detail="会话已结束，无法占用")
 
     # 3. 查 lease
     lease = await get_or_create_lease(db, user_id)
     now = datetime.now(timezone.utc)
     new_expires_at = now + timedelta(seconds=LEASE_TTL_SECONDS)
 
-    # 若当前未被占用（或刚初始化的 free 状态）
-    if lease.state != CallLeaseState.held.value:
-        lease.session_id = session_id
-        lease.device_id = device_id
-        lease.generation += 1
-        lease.state = CallLeaseState.held.value
+    # 成功占用与清除启动资格同事务提交，释放或被接管后也不再恢复。
+    held = lease.state == CallLeaseState.held.value
+    same_owner = lease.session_id == session_id and lease.device_id == device_id
+    if not held or same_owner:
+        if not held:
+            lease.session_id = session_id
+            lease.device_id = device_id
+            lease.generation += 1
+            lease.state = CallLeaseState.held.value
         lease.expires_at = new_expires_at
-        await db.flush()
-        return lease
-
-    # 若当前处于 held
-    # 检查是否为同 session/device 的重复 claim（保持 generation 并续期）
-    if lease.session_id == session_id and lease.device_id == device_id:
-        lease.expires_at = new_expires_at
+        session.startup_pending = False
         await db.flush()
         return lease
 
@@ -207,6 +199,7 @@ async def claim_call_lease(
         )
 
     # 撤销成功后更新 row
+    session.startup_pending = False
     lease.session_id = session_id
     lease.device_id = device_id
     lease.generation += 1
@@ -337,15 +330,9 @@ async def verify_call_lease_for_token_or_dispatch(
     lease = await get_or_create_lease(db, user_id)
 
     # 3. 校验 Session 所有权与状态（他人或不存在保持 404，已结束保持 400）
-    session_stmt = select(Session).where(
-        Session.id == session_id,
-        Session.user_id == user_id,
+    session = await get_active_session_or_raise(
+        db, session_id, user_id, "会话已结束", for_update=True
     )
-    session = (await db.execute(session_stmt)).scalar_one_or_none()
-    if session is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    if session.status != SessionStatus.active:
-        raise HTTPException(status_code=400, detail="会话已结束")
 
     # 4. 确认本用户有效会话后，再校验请求头
     if not device_id_raw or not generation_raw:

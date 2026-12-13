@@ -23,9 +23,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_analysis_contract import KnownAnalysisErrorCode
 from models.analysis import AnalysisJob, AnalysisJobStatus
 from models.exercise import GrammarError, PronunciationAssessment
-from models.knowledge import Skill
+from models.knowledge import SEED_SKILLS, Skill
 from models.learning_event import LearningEvent
 from models.session import Session
 from models.user import User
@@ -51,6 +52,7 @@ from services.learning_event_rules import (
 
 _COMPLETED_SOURCE = "analysis"
 _SCHEMA_VERSION = 1
+_BUILTIN_SKILLS = frozenset(skill["id"] for skill in SEED_SKILLS)
 
 
 def _fail(code: str, message: str) -> AnalysisExecutionError:
@@ -119,8 +121,24 @@ async def _insert_event(
 async def _read_skill_ids(db: AsyncSession, skill_ids: set[str]) -> set[str]:
     if not skill_ids:
         return set()
-    result = await db.execute(select(Skill.id).where(Skill.id.in_(skill_ids)))
-    return {row[0] for row in result.all()}
+    # The claim transaction has already committed. Recheck only this batch's
+    # candidates under Job -> User -> Skill locks. FOR KEY SHARE protects
+    # mapped IDs against DELETE/key changes until commit, without serializing
+    # other writers that use the same skills.
+    result = await db.execute(
+        select(Skill.id)
+        .where(Skill.id.in_(skill_ids))
+        .order_by(Skill.id)
+        .with_for_update(read=True, key_share=True)
+    )
+    valid = {row[0] for row in result.all()}
+    if (skill_ids & _BUILTIN_SKILLS) - valid:
+        raise AnalysisExecutionError(
+            KnownAnalysisErrorCode.ANALYSIS_FAILED.value,
+            "Required built-in skill missing at ledger write",
+            retryable=True,
+        )
+    return valid
 
 
 async def _existing_job_events(

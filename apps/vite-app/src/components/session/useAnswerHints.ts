@@ -7,17 +7,35 @@ import {
   useVoiceAssistant,
   useTrackTranscription,
 } from "@livekit/components-react";
-import { ConnectionState, Track, type Room } from "livekit-client";
+import { ConnectionState, RpcError, Track, type Room } from "livekit-client";
 import type { AnswerRecommendationsViewProps } from "./AnswerRecommendations";
+import { performAnswerHintRpc } from "./answerHintRpc";
 
-const METHOD = "echotalk.answer_hints.v1";
-const RESPONSE_TIMEOUT = 30_000;
 const PENDING_DELAYS = [350, 700, 1400];
-const MAX_MANUAL_RETRIES = 2;
+const MAX_MANUAL_RETRIES = 1;
+const MAX_EXTRA_TRANSPORT_RETRIES = 1;
+
+function rpcFailure(error: unknown) {
+  // A missing method or an invalid request cannot be fixed by resending it.
+  if (!(error instanceof RpcError)) return "retryable";
+  switch (error.code) {
+    case RpcError.ErrorCode.CONNECTION_TIMEOUT:
+    case RpcError.ErrorCode.RESPONSE_TIMEOUT:
+    case RpcError.ErrorCode.SEND_FAILED:
+      return "transport";
+    default:
+      return "terminal";
+  }
+}
 
 type Segment = { id: string; text: string; final: boolean; firstReceivedTime: number };
 type Turn = { turn_id: string; text: string };
-type Reply = { status: "ready" | "none" | "unavailable" | "pending"; hints: string[] };
+type Reply = {
+  status: "ready" | "none" | "unavailable" | "pending";
+  hints: string[];
+  retryable?: boolean;
+  waitingForClose: boolean;
+};
 type Entry = {
   key: string;
   turn: Turn;
@@ -25,6 +43,10 @@ type Entry = {
   hints: string[];
   polls: number;
   retries: number;
+  transportRetries: number;
+  controller: AbortController;
+  readinessRetried: boolean;
+  failure?: "transport" | "retryable" | "terminal" | "notReady";
 };
 
 const waiting: AnswerRecommendationsViewProps = {
@@ -37,9 +59,11 @@ export function parseAnswerHints(payload: string, turnId: string): Reply {
   if (payload.length > 15_360) throw new Error("Oversized response");
   const value = JSON.parse(payload) as unknown;
   if (typeof value !== "object" || value === null) throw new Error("Invalid response");
-  const { turn_id, status, hints } = value as Record<string, unknown>;
+  const { turn_id, status, hints, retryable, waiting_for_close } = value as Record<string, unknown>;
   if (
     turn_id !== turnId ||
+    (retryable !== undefined && (status !== "unavailable" || typeof retryable !== "boolean")) ||
+    (waiting_for_close !== undefined && (waiting_for_close !== true || retryable !== true)) ||
     !Array.isArray(hints) ||
     typeof status !== "string" ||
     !["ready", "none", "unavailable", "pending"].includes(status) ||
@@ -51,7 +75,12 @@ export function parseAnswerHints(payload: string, turnId: string): Reply {
   ) {
     throw new Error("Invalid response");
   }
-  return { status: status as Reply["status"], hints: hints as string[] };
+  return {
+    status: status as Reply["status"],
+    hints: hints as string[],
+    retryable,
+    waitingForClose: waiting_for_close === true,
+  };
 }
 
 function latestTurn(segments: Segment[]): Turn | null {
@@ -171,11 +200,15 @@ export function useAnswerHints(visible: boolean): AnswerRecommendationsViewProps
         hints: [],
         polls: 0,
         retries: 0,
+        transportRetries: 0,
+        controller: new AbortController(),
+        readinessRetried: false,
       };
     }
     // Invalidate during commit, before any old promise or timer can run.
     refresh((n) => n + 1);
     return () => {
+      current.current?.controller.abort();
       current.current = null;
     };
   }, [key, turnId, turnText]);
@@ -189,26 +222,34 @@ export function useAnswerHints(visible: boolean): AnswerRecommendationsViewProps
       if (current.current !== entry || !committedVisible.current) return;
       entry.status = "loading";
       refresh((n) => n + 1);
+      entry.failure = undefined;
+      let received = false;
       try {
-        const response = parseAnswerHints(
-          await room.localParticipant.performRpc({
-            destinationIdentity: agent.identity,
-            method: METHOD,
-            payload: JSON.stringify(entry.turn),
-            responseTimeout: RESPONSE_TIMEOUT,
-          }),
-          entry.turn.turn_id,
+        const payload = await performAnswerHintRpc(
+          room.localParticipant,
+          agent.identity,
+          JSON.stringify(entry.turn),
+          entry.controller.signal,
         );
         if (current.current !== entry) return;
-        entry.status = response.status;
+        received = true;
+        const response = parseAnswerHints(payload, entry.turn.turn_id);
+        // A previous stream is closing. No generation has started on this
+        // turn. Share the bounded readiness polls, never poll a model failure.
+        entry.status = response.waitingForClose ? "pending" : response.status;
         entry.hints = response.hints;
-        if (entry.status === "pending" && entry.polls >= PENDING_DELAYS.length) {
+        if (entry.status === "unavailable") {
+          // Older Agents omit retryable. Limit them locally to one manual retry.
+          entry.failure = response.retryable === false ? "terminal" : "retryable";
+        } else if (entry.status === "pending" && entry.polls >= PENDING_DELAYS.length) {
           entry.status = "unavailable";
+          entry.failure = "notReady";
         }
-      } catch {
+      } catch (error) {
         if (current.current !== entry) return;
         entry.status = "unavailable";
         entry.hints = [];
+        entry.failure = received ? "terminal" : rpcFailure(error);
       }
       refresh((n) => n + 1);
     };
@@ -241,26 +282,35 @@ export function useAnswerHints(visible: boolean): AnswerRecommendationsViewProps
 
   const entry = current.current;
   if (!visible || !key || !entry || entry.key !== key) return waiting;
+  const transportFailure = entry.failure === "transport";
+  const extraTransport = transportFailure && entry.transportRetries < MAX_EXTRA_TRANSPORT_RETRIES;
+  const notReady = entry.failure === "notReady";
+  const canRetry =
+    entry.status === "unavailable" &&
+    entry.failure !== "terminal" &&
+    (notReady ? !entry.readinessRetried : extraTransport || entry.retries < MAX_MANUAL_RETRIES);
   return {
+    transportFailure,
     scopeKey: entry.status === "ready" ? key : null,
     status: ["idle", "pending", "loading"].includes(entry.status)
       ? "loading"
       : (entry.status as AnswerRecommendationsViewProps["status"]),
     hints: entry.hints,
-    retry:
-      entry.status === "unavailable" && entry.retries < MAX_MANUAL_RETRIES
-        ? () => {
-            if (
-              current.current !== entry ||
-              !committedVisible.current ||
-              entry.status !== "unavailable"
-            )
-              return;
-            entry.retries += 1;
-            entry.polls = 0;
-            entry.status = "idle";
-            refresh((n) => n + 1);
-          }
-        : undefined,
+    retry: canRetry
+      ? () => {
+          if (
+            current.current !== entry ||
+            !committedVisible.current ||
+            entry.status !== "unavailable"
+          )
+            return;
+          if (notReady) entry.readinessRetried = true;
+          else if (extraTransport) entry.transportRetries += 1;
+          else entry.retries += 1;
+          entry.polls = 0;
+          entry.status = "idle";
+          refresh((n) => n + 1);
+        }
+      : undefined,
   };
 }

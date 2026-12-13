@@ -17,6 +17,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getSessionDetail: vi.fn(),
     getSessionToken: vi.fn(),
     endSession: vi.fn(),
+    cancelSessionStart: vi.fn(),
     isValidUuid: vi.fn(
       (val: unknown): val is string => typeof val === "string" && UUID_REGEX.test(val),
     ),
@@ -96,11 +97,16 @@ describe("useConversationStore", () => {
     expect(useAppStore.getState().readinessNotice).toBe(true);
     expect(useAppStore.getState().readinessIssue).toBeNull();
     // Successful recheck cannot replay a document; only a new explicit start creates.
-    vi.mocked(api.createSession).mockResolvedValue({ id: "new-session" } as api.Session);
+    vi.mocked(api.createSession).mockResolvedValue({
+      id: "new-session",
+      status: "active",
+    } as api.Session);
     vi.mocked(api.getSessionToken).mockResolvedValue({ token: "new-token", ws_url: "wss://test" });
     await useAppStore.getState().startSession("free_talk");
     expect(api.createSession).toHaveBeenCalledTimes(1);
-    expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined);
+    expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined, {
+      idempotencyKey: expect.any(String),
+    });
     expect(useAppStore.getState().readinessNotice).toBe(false);
   });
 
@@ -159,7 +165,10 @@ describe("useConversationStore", () => {
     const retry = useAppStore.getState().recheckReadiness();
     await vi.waitFor(() => expect(api.checkHealthReady).toHaveBeenCalledTimes(2));
     vi.mocked(api.checkHealthReady).mockResolvedValueOnce({ status: "ready" });
-    vi.mocked(api.createSession).mockResolvedValue({ id: "new-session" } as api.Session);
+    vi.mocked(api.createSession).mockResolvedValue({
+      id: "new-session",
+      status: "active",
+    } as api.Session);
     vi.mocked(api.getSessionToken).mockResolvedValue({ token: "new-token", ws_url: "wss://test" });
     await useAppStore.getState().startSession("free_talk");
     reject(readinessFailure());
@@ -603,7 +612,9 @@ describe("useConversationStore", () => {
 
       expect(api.getCallCapabilities).toHaveBeenCalledTimes(1);
       expect(api.checkHealthReady).toHaveBeenCalledTimes(1);
-      expect(api.createSession).toHaveBeenCalledWith("free_talk", docContext);
+      expect(api.createSession).toHaveBeenCalledWith("free_talk", docContext, {
+        idempotencyKey: expect.any(String),
+      });
       expect(api.getSessionToken).toHaveBeenCalledWith("sess-123");
 
       const state = useAppStore.getState();
@@ -660,7 +671,9 @@ describe("useConversationStore", () => {
 
       expect(api.getCallCapabilities).toHaveBeenCalledTimes(1);
       expect(api.checkHealthReady).toHaveBeenCalledTimes(1);
-      expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined);
+      expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined, {
+        idempotencyKey: expect.any(String),
+      });
       expect(api.getSessionToken).not.toHaveBeenCalled();
 
       const state = useAppStore.getState();
@@ -695,19 +708,29 @@ describe("useConversationStore", () => {
       }
     });
 
-    it("ends the just-created session when the token request fails, then returns to the dashboard", async () => {
+    it("cancels only the just-created startup when the token request fails, then returns to the dashboard", async () => {
       vi.mocked(api.checkHealthReady).mockResolvedValue({ status: "ok" });
       vi.mocked(api.createSession).mockResolvedValue({
         id: "orphan-session-1",
+        status: "active",
       } as Awaited<ReturnType<typeof api.createSession>>);
       vi.mocked(api.getSessionToken).mockRejectedValue(new api.ApiError(502, "LiveKit down"));
-      vi.mocked(api.endSession).mockResolvedValue({} as Awaited<ReturnType<typeof api.endSession>>);
+      vi.mocked(api.cancelSessionStart).mockResolvedValue({
+        id: "orphan-session-1",
+        status: "cancelled",
+      } as api.Session);
 
       await useAppStore.getState().startSession("scenario");
 
-      expect(api.endSession).toHaveBeenCalledTimes(1);
-      expect(api.endSession).toHaveBeenCalledWith("orphan-session-1");
-      // 只结束一次，不重建会话、不重取 Token
+      expect(api.endSession).not.toHaveBeenCalled();
+      expect(api.cancelSessionStart).toHaveBeenCalledTimes(1);
+      expect(api.cancelSessionStart).toHaveBeenCalledWith(
+        "orphan-session-1",
+        vi.mocked(api.createSession).mock.calls[0][2]?.idempotencyKey,
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(useAppStore.getState().startupNotice?.outcome).toBe("closed");
+      // 只取消一次，不重建会话、不重取 Token
       expect(api.createSession).toHaveBeenCalledTimes(1);
       expect(api.getSessionToken).toHaveBeenCalledTimes(1);
 
@@ -719,17 +742,19 @@ describe("useConversationStore", () => {
       expect(state.error).toBe(zhCN.conversation.startFailed);
     });
 
-    it("still reports the start failure when ending the orphaned session also fails", async () => {
+    it("still reports the start failure when cancelling the startup also fails", async () => {
       vi.mocked(api.checkHealthReady).mockResolvedValue({ status: "ok" });
       vi.mocked(api.createSession).mockResolvedValue({
         id: "orphan-session-2",
+        status: "active",
       } as Awaited<ReturnType<typeof api.createSession>>);
       vi.mocked(api.getSessionToken).mockRejectedValue(new Error("network"));
-      vi.mocked(api.endSession).mockRejectedValue(new Error("end failed"));
+      vi.mocked(api.cancelSessionStart).mockRejectedValue(new Error("cancel failed"));
 
       await useAppStore.getState().startSession("scenario");
 
-      expect(api.endSession).toHaveBeenCalledTimes(1);
+      expect(api.endSession).not.toHaveBeenCalled();
+      expect(api.cancelSessionStart).toHaveBeenCalledTimes(1);
       const state = useAppStore.getState();
       expect(state.connectionState).toBe("idle");
       expect(state.appView).toBe("dashboard");
@@ -740,6 +765,7 @@ describe("useConversationStore", () => {
       vi.mocked(api.checkHealthReady).mockResolvedValue({ status: "ok" });
       vi.mocked(api.createSession).mockResolvedValue({
         id: "healthy-session",
+        status: "active",
       } as Awaited<ReturnType<typeof api.createSession>>);
       vi.mocked(api.getSessionToken).mockResolvedValue({ token: "t", ws_url: "wss://lk.test" });
 
@@ -1614,7 +1640,7 @@ describe("useConversationStore", () => {
       expect(useAppStore.getState().connectionState).toBe("ended");
     });
 
-    it("saves sessionId immediately upon createSession and ends session properly while token is in-flight", async () => {
+    it("keeps the new ID during token fetch but cancels locally without completing the session", async () => {
       let resolveToken!: (val: { token: string; ws_url: string }) => void;
       vi.mocked(api.checkHealthReady).mockResolvedValue({ status: "ok" });
       vi.mocked(api.createSession).mockResolvedValue({
@@ -1632,7 +1658,6 @@ describe("useConversationStore", () => {
             resolveToken = resolve;
           }),
       );
-      vi.mocked(api.endSession).mockResolvedValue({} as api.Session);
 
       const startPromise = useAppStore.getState().startSession("free_talk");
 
@@ -1645,19 +1670,29 @@ describe("useConversationStore", () => {
       // 在 token 在途期间发起结束
       const endPromise = useAppStore.getState().endSession();
 
-      // 必须向服务端发起针对该 session 的 end 请求
-      expect(api.endSession).toHaveBeenCalledWith("sess-created-token-pending");
+      expect(api.endSession).not.toHaveBeenCalled();
+      expect(api.cancelSessionStart).not.toHaveBeenCalled();
       await endPromise;
-      expect(useAppStore.getState().connectionState).toBe("ended");
+      expect(useAppStore.getState()).toMatchObject({
+        connectionState: "idle",
+        sessionId: null,
+        appView: "dashboard",
+        startupNotice: { outcome: "unknown" },
+      });
 
       // 随后迟到的 Token 返回
       resolveToken({ token: "late-token", ws_url: "wss://late.com" });
       await startPromise;
 
-      // 迟到的 Token 绝不能复活已结束的会话
+      // 迟到的 Token 绝不能复活已取消的启动
       expect(useAppStore.getState().token).toBeNull();
       expect(useAppStore.getState().wsUrl).toBeNull();
-      expect(useAppStore.getState().connectionState).toBe("ended");
+      expect(useAppStore.getState()).toMatchObject({
+        connectionState: "idle",
+        sessionId: null,
+        appView: "dashboard",
+        startupNotice: { outcome: "unknown" },
+      });
     });
 
     it("drops stale end response if user goes home during in-flight end", async () => {
@@ -2948,7 +2983,9 @@ describe("useConversationStore", () => {
       // 就绪后按严格顺序推进一次
       expect(api.getCallCapabilities).toHaveBeenCalledTimes(1);
       expect(api.checkHealthReady).toHaveBeenCalledTimes(1);
-      expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined);
+      expect(api.createSession).toHaveBeenCalledWith("free_talk", undefined, {
+        idempotencyKey: expect.any(String),
+      });
       expect(api.getSessionToken).toHaveBeenCalledWith("sess-native-1");
 
       const state = useAppStore.getState();
