@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { historyZh } from "../src/i18n/history-zh";
+import { zhCN } from "../src/i18n/zh-CN";
 import { showEndedSession } from "./helpers/show-ended-session";
 
 test.beforeEach(async ({ page }) => {
@@ -37,13 +39,14 @@ test("real web proxies health, create-session, and end-session requests to the f
   });
 });
 
-test("renders a successful analysis from the fake API", async ({ page }) => {
+test("个人手记保存成功后隐藏模拟分和模拟音素", async ({ page }) => {
   await showEndedSession(page, "analysis-success");
 
-  await expect(page.getByText("Demo 模拟结果")).toBeVisible();
-  await expect(page.getByText("仅用于体验，不计入真实学习掌握度")).toBeVisible();
-  await expect(page.getByText("发音评分")).toBeVisible();
-  await expect(page.getByText("88")).toBeVisible();
+  await expect(page.getByText(historyZh.noPersonalFeedback)).toBeVisible();
+  await expect(page.getByText(zhCN.assessment.noFeedbackNote)).toBeVisible();
+  await expect(page.getByText("发音评分", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("88", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("HH", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "返回主页" })).toBeEnabled();
 });
 
@@ -66,7 +69,8 @@ test("shows an analysis failure and lets the user exit to the dashboard", async 
 
   await expect(page.getByText("分析失败，请重试或返回主页")).toBeVisible();
   await page.getByRole("button", { name: "重新分析" }).click();
-  await expect(page.getByText("发音评分")).toBeVisible();
+  await expect(page.getByText(historyZh.noPersonalFeedback)).toBeVisible();
+  await expect(page.getByText("88", { exact: true })).toHaveCount(0);
   const goHome = page.getByRole("button", { name: "返回主页" });
   await expect(goHome).toBeEnabled();
   await goHome.click();
@@ -81,14 +85,15 @@ test("shows unsupported without offering a futile retry", async ({ page }) => {
   await expect(page.getByRole("button", { name: "返回主页" })).toBeEnabled();
 });
 
-test("renders grammar-only feedback when pronunciation is unavailable", async ({ page }) => {
+test("只有演示语法提示时不展示纠错或暗示没有错误", async ({ page }) => {
   await showEndedSession(page, "grammar-only");
 
-  await expect(page.getByText("本次未生成发音评估，仅展示语法提示")).toBeVisible();
-  await expect(page.getByText("语法提示 (1)")).toBeVisible();
-  await expect(page.getByText("I go")).toBeVisible();
-  await expect(page.getByText("I went")).toBeVisible();
-  await expect(page.getByText("发音评分")).toHaveCount(0);
+  await expect(page.getByText(historyZh.noPersonalFeedback)).toBeVisible();
+  await expect(page.getByText(zhCN.assessment.noFeedbackNote)).toBeVisible();
+  await expect(page.getByText("语法提示 (1)")).toHaveCount(0);
+  await expect(page.getByText("I go")).toHaveCount(0);
+  await expect(page.getByText("I went")).toHaveCount(0);
+  await expect(page.getByText("发音评分", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "返回主页" })).toBeEnabled();
 });
 

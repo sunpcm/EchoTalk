@@ -74,8 +74,8 @@ def test_evaluator_version_and_combined_goal_registry() -> None:
         assert _evaluate(goal_id, 2, ["Yesterday I went shopping."]) == "not_assessed"
 
 
-def test_evaluator_version_uses_deterministic_goal_v3() -> None:
-    assert _rules_api().EVALUATOR_VERSION == "deterministic-goal-v3"
+def test_evaluator_version_uses_deterministic_goal_v4() -> None:
+    assert _rules_api().EVALUATOR_VERSION == "deterministic-goal-v4"
 
 
 @pytest.mark.parametrize(

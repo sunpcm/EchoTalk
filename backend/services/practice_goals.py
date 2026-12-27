@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable, Sequence
 
 from models.goal_evaluation import GoalResult
-from services.goal_evidence import is_non_direct
+from services.goal_evidence import REPORTED_SPEAKER_PATTERN, is_non_direct
 
 _HOUR = (
     r"(?:0?[1-9]|1[0-2]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
@@ -22,19 +22,34 @@ _UNAMBIGUOUS_CLOCK = rf"(?!{_HOUR}(?: at the station)?$){_CLOCK}"
 # Match pairs before splitting sentences. Never treat a possessive apostrophe
 # (parents' car) or the apostrophe in a contraction as an opening quote.
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”|«[^»]*»' r"|(?<!\w)'.*?'(?!\w)")
+_EXAMPLE = (
+    r"(?:example(?: answer| sentence)?|(?:sample|model) "
+    r"(?:sentence|answer|response|question)|sentence to repeat)"
+)
+_HESITATION = re.compile(r"(?:(?:u+[hm]+|h+m+)\b[,， ]*)+")
+_REPORT = r"\b(?:said|says|told me)(?: this| that| the following)?"
+# A reporting verb alone can frame a sentence in this turn. Only a complete
+# introduction may suppress the next turn ("That's not what I said" cannot).
+_SAME_TURN_REPORT = re.compile(rf"{_REPORT}[:,]?$")
 _EXPLICIT_LEAD = re.compile(
-    r"(?:\b(?:said|says|told me)(?: this| that| the following)?"
-    r"|^(?:(?:here|this)(?: is|'s) (?:just )?|for |let me read )(?:an? |the )?"
-    r"(?:example(?: aloud)?|sample (?:sentence|answer|question)|sentence to repeat)"
-    r"|^(?:(?:well|now),? )?(?:please )?(?:repeat after me|"
+    rf"(?:{_HESITATION.pattern})?(?:(?:{REPORTED_SPEAKER_PATTERN}|i) {_REPORT}"
+    r"|(?:(?:well|now|okay|so),? )?(?:"
+    r"(?:(?:here|this)(?: is|'s) (?:just )?|for |"
+    r"(?:let me |i'll |i will |i'm going to |i am going to )"
+    r"(?:read (?:out )?|give (?:you )?))"
+    rf"(?:an? |the |this |my )?{_EXAMPLE}(?: aloud| out loud)?"
+    r"|(?:let me |i'll |i will )read (?:this|it|the sentence)(?: aloud| out loud)?"
+    rf"|(?:an? |the )?{_EXAMPLE}(?: is| goes like this)?)"
+    r"|(?:(?:well|now),? )?(?:please )?(?:repeat after me|"
     r"(?:explain|translate|recite) the following (?:sentence|phrase)|"
     r"(?:imagine|suppose) (?:this|that))"
-    r"|^how (?:do|should|would|can) (?:i|we|you) (?:say|pronounce) (?:this|that)"
-    r"|^what (?:is the meaning of (?:this|that)|(?:does|do|would|did) .{1,60}? mean)"
-    r")[:,]?$"
+    r"|how (?:do|should|would|can) (?:i|we|you) (?:say|pronounce) (?:this|that)"
+    r"|what (?:is the meaning of (?:this|that)|(?:does|do|would|did) .{1,60}? mean)"
+    rf")(?:[,， ]+{_HESITATION.pattern})?[:,]?"
 )
 _FRAMED = re.compile(
-    r"\b(?:examples?|samples?|demonstrat(?:e|ion)|"
+    r"\b(?:examples?|samples?|model (?:answer|sentence|response|question)|"
+    r"demonstrat(?:e|ion)|"
     r"repeat|recite|read (?:out|aloud)|"
     r"what (?:does|do|would|did) .{1,60}? mean|meaning of|explain|translate|"
     r"translation|how (?:do|should|would|can) (?:i|you|we) (?:say|pronounce)|"
@@ -42,7 +57,7 @@ _FRAMED = re.compile(
 )
 _QUOTE_MARK = re.compile(r"""["“”«»]|(?<!\w)'""")
 _APOSTROPHES = str.maketrans("‘’", "''")
-_BOUNDARY = re.compile(r"(?:[?!;。！？；]+|\.+(?=\s|$))")
+_BOUNDARY = re.compile(r"(?:[?!;。！？；]+|[.…]+(?=\s|$))")
 _REPAIR = re.compile(r"^(?:sorry|i mean|actually)[, ]+")
 _DESTINATION = (
     r"(?:(?:a|the|my|our) (?:park|beach|store|museum|office|shop|market|mall|"
@@ -77,7 +92,8 @@ def _mask_quote(match: re.Match[str]) -> str:
     # A closing quote can follow the sentence terminator. Keep that boundary
     # so the next answer is not joined to the speaker's introduction.
     body = match[0][1:-1].rstrip()
-    return " … ; " if _BOUNDARY.search(body) else " … "
+    # The placeholder must survive sentence splitting to consume a reading cue.
+    return " <quote> ; " if _BOUNDARY.search(body) else " <quote> "
 
 
 def _check_form(positive: str, negative: str) -> Callable[[Sequence[str]], GoalResult]:
@@ -86,12 +102,28 @@ def _check_form(positive: str, negative: str) -> Callable[[Sequence[str]], GoalR
     def check(utterances: Sequence[str]) -> GoalResult:
         observed: set[GoalResult] = set()
         uncertain: set[GoalResult] = set()
+        awaiting_example = False
         for turn in utterances:
             text = " ".join(turn.casefold().translate(_APOSTROPHES).split())
-            # A cue in later narration does not frame the preceding answer.
-            # Only an explicit introduction can exclude the whole example.
-            sentences = _BOUNDARY.split(_QUOTED.sub(_mask_quote, text))
-            if _EXPLICIT_LEAD.search(sentences[0].strip()):
+            # A pause or a standalone "um" is not the promised example.
+            # Never drop a sentence containing other words.
+            sentences = [
+                part.strip()
+                for part in _BOUNDARY.split(_QUOTED.sub(_mask_quote, text))
+                if part.strip() and not _HESITATION.fullmatch(part.strip())
+            ]
+            if not sentences:
+                continue
+            # An ASR break can separate a standalone cue from its example.
+            # Treat the following turn like an example in the original turn:
+            # even a multi-sentence reading cannot count as a direct answer.
+            follows_cue = awaiting_example
+            awaiting_example = bool(_EXPLICIT_LEAD.fullmatch(sentences[-1]))
+            if (
+                follows_cue
+                or _EXPLICIT_LEAD.fullmatch(sentences[0])
+                or _SAME_TURN_REPORT.search(sentences[0])
+            ):
                 continue
             # "I said hello" and "free samples" may be ordinary narration.
             # Retain possible counterevidence without awarding credit for it.
@@ -100,7 +132,7 @@ def _check_form(positive: str, negative: str) -> Callable[[Sequence[str]], GoalR
             )
             evidence = uncertain if ambiguous else observed
             for sentence in sentences:
-                answer = _REPAIR.sub("", sentence.strip())
+                answer = _REPAIR.sub("", sentence)
                 if expected.fullmatch(answer):
                     evidence.add(GoalResult.achieved)
                 elif mistake.fullmatch(answer):

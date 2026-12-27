@@ -973,7 +973,7 @@ async def test_grammar_zero_errors_marks_evaluated(pg, monkeypatch):
     assert grammar_coverage.get("source_facts") == {
         "source": "demo_rule",
         "provider": None,
-        "model_version": "demo-grammar-rules-v1",
+        "model_version": "demo-grammar-rules-v2",
         "is_synthetic": True,
     }
     assert not any(e.event_type == "grammar_observation" for e in events)

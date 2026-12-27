@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BarVisualizer,
   useConnectionState,
@@ -18,6 +18,7 @@ import { arePrincipalsEqual, getAuthRevision, getAuthSnapshot } from "@/lib/auth
 import type { AuthPrincipal } from "@/lib/auth";
 import { logDiagnostic } from "@/lib/diagnostics";
 import { useConversationStore } from "@/store/conversation";
+import { hasRoomConnection } from "@/store/conversationState";
 import type { SessionPresentation } from "@/store/conversationSlice";
 import { parseAgentErrorMessage } from "./agentErrorMessage";
 import { ConnectingView } from "./ConversationStatusViews";
@@ -25,6 +26,7 @@ import { stopRoomLocalTracks } from "./roomAudio";
 import "./SessionPracticeJournal.css";
 
 const tConv = zhCN.conversation;
+const TEACHER_WAIT_MS = 20_000;
 
 interface ActiveConversationProps {
   sessionId: string;
@@ -43,11 +45,28 @@ export function ActiveConversation({
   const connectionState = useConnectionState();
   const voiceAssistant = useVoiceAssistant();
   const room = useRoomContext();
+  const { agent, state } = voiceAssistant;
+  const teacherState =
+    agent && (state === "listening" || state === "thinking" || state === "speaking")
+      ? state
+      : "waitingForTeacher";
   const { setActive, endSession, setAgentError } = useConversationStore();
   const endError = useConversationStore((state) => state.error);
   const sessionPresentation = useConversationStore((state) => state.sessionPresentation);
   const isMountedRef = useRef(true);
   const hasConnectedRef = useRef(false);
+
+  const hasCurrentAuth = useCallback(() => {
+    const auth = getAuthSnapshot();
+    return (
+      authorizedRevision !== null &&
+      auth.state === "authenticated" &&
+      !!auth.principal &&
+      !!boundPrincipal &&
+      arePrincipalsEqual(auth.principal, boundPrincipal) &&
+      getAuthRevision() === authorizedRevision
+    );
+  }, [authorizedRevision, boundPrincipal]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -72,47 +91,39 @@ export function ActiveConversation({
   const handleAgentError = useCallback(
     (msg: { payload: Uint8Array }) => {
       const parsed = parseAgentErrorMessage(msg.payload);
-      if (!parsed || !isMountedRef.current || authorizedRevision === null) {
-        return;
-      }
-
-      const currentAuth = getAuthSnapshot();
-      if (
-        currentAuth.state !== "authenticated" ||
-        !currentAuth.principal ||
-        !boundPrincipal ||
-        !arePrincipalsEqual(currentAuth.principal, boundPrincipal) ||
-        getAuthRevision() !== authorizedRevision
-      ) {
-        return;
-      }
+      if (!parsed || !isMountedRef.current || !hasCurrentAuth()) return;
 
       const accepted = setAgentError(parsed, { sessionId, sessionGen });
       if (accepted) {
         logDiagnostic("agent_error_received", { agent_code: parsed.code });
       }
     },
-    [authorizedRevision, boundPrincipal, sessionGen, sessionId, setAgentError],
+    [hasCurrentAuth, sessionGen, sessionId, setAgentError],
   );
 
   useDataChannel("agent_error", handleAgentError);
 
   // LiveKit 连接成功后，核对认证一致性后将 store 状态切换到 active
   useEffect(() => {
-    if (connectionState === ConnectionState.Connected) {
-      const snap = getAuthSnapshot();
-      if (
-        snap.state !== "authenticated" ||
-        !snap.principal ||
-        !arePrincipalsEqual(snap.principal, boundPrincipal) ||
-        getAuthRevision() !== authorizedRevision
-      ) {
-        return;
-      }
+    if (connectionState === ConnectionState.Connected && hasCurrentAuth()) {
       hasConnectedRef.current = true;
       setActive(sessionId, sessionGen);
     }
-  }, [connectionState, setActive, sessionId, sessionGen, boundPrincipal, authorizedRevision]);
+  }, [connectionState, setActive, sessionId, sessionGen, hasCurrentAuth]);
+
+  const onTeacherTimeout = useCallback(() => {
+    const current = useConversationStore.getState();
+    if (
+      !hasCurrentAuth() ||
+      current.sessionId !== sessionId ||
+      current.sessionGen !== sessionGen ||
+      !hasRoomConnection(current)
+    ) {
+      return;
+    }
+    stopRoomLocalTracks(room);
+    current.failConnection(sessionId, sessionGen, "teacher_timeout");
+  }, [hasCurrentAuth, room, sessionGen, sessionId]);
 
   if (connectionState !== ConnectionState.Connected) {
     // LiveKit 首次挂载可能先暴露 Disconnected，随后才进入 Connecting；
@@ -144,11 +155,17 @@ export function ActiveConversation({
 
         <div
           className="practice-session__state"
-          data-state={normalizeAssistantState(voiceAssistant.state)}
+          data-state={teacherState}
           role="status"
           aria-live="polite"
         >
-          <AgentStatusHeading state={voiceAssistant.state} />
+          <h1 className="practice-session__state-title">{tConv[teacherState]}</h1>
+          {teacherState === "waitingForTeacher" && (
+            <TeacherDeadline
+              key={JSON.stringify([sessionId, sessionGen])}
+              onTimeout={onTeacherTimeout}
+            />
+          )}
           {voiceAssistant.audioTrack ? (
             <div className="practice-session__visualizer">
               <BarVisualizer
@@ -286,23 +303,24 @@ function formatElapsed(startedAt: string | null, now: number): string {
   return [minutes, seconds].map((part) => String(part).padStart(2, "0")).join(":");
 }
 
-function normalizeAssistantState(state: string): string {
-  return ["listening", "thinking", "speaking"].includes(state) ? state : "idle";
-}
-
-function AgentStatusHeading({ state }: { state: string }) {
-  const text = (() => {
-    switch (state) {
-      case "listening":
-        return tConv.listening;
-      case "thinking":
-        return tConv.thinking;
-      case "speaking":
-        return tConv.speaking;
-      default:
-        return tConv.idle;
-    }
-  })();
-
-  return <h1 className="practice-session__state-title">{text}</h1>;
+// One deadline per uninterrupted wait. Auth refresh replaces the callback
+// without extending the wait. A ready teacher unmounts this timer at commit.
+function TeacherDeadline({ onTimeout }: { onTimeout: () => void }) {
+  const deadline = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const now = Date.now();
+    deadline.current ??= now + TEACHER_WAIT_MS;
+    let active = true;
+    const timer = setTimeout(
+      () => {
+        if (active) onTimeout();
+      },
+      Math.max(0, deadline.current - now),
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [onTimeout]);
+  return null;
 }

@@ -95,11 +95,13 @@ Web 只接收 `LIVEKIT_UPSTREAM`，默认采用同一组插值的 `LIVEKIT_URL`�
 - 两项都为空时 Web 明确记录提示，仅 `/livekit-ws/` 返回 503，页面与 API 仍可使用。
   不回退到任何外部项目，不改变构建认证、后端租约检查或系统就绪语义。
 
-## 目标判定器 v3 发布与回滚
+<a id="目标判定器-v3-发布与回滚"></a>
 
-`deterministic-goal-v3` 随 API 创建任务时写入，Worker 按自身版本判定。领取不按版本过滤。
+## 目标判定器 v4 发布与回滚
+
+`deterministic-goal-v4` 随 API 创建任务时写入，Worker 按自身版本判定。领取不按版本过滤。
 新旧任一方向混跑都可能让另一版本的任务以 `succeeded / not_assessed` 结束。终态不会补判，
-禁止用滚动替换或普通整栈 `up` 直接跨版本切换。
+禁止用滚动替换或普通整栈 `up` 直接跨版本切换。仅从 v3 升到 v4 无需变更数据库结构。
 
 同时升级会话启动协议时，先备份并验证可恢复，停新通话、配置写入及签发，处理在途会话。以下第 3 步停旧实例后，在维护窗口按 `voice_presets_v1` → `session_startup_pending` 迁移，再统一切换 API、Agent、Worker 和客户端。历史行及未显式赋值的插入默认关闭取消窗口。旧签发者不能清除新记录的待启动标志，禁止与新取消接口混跑。回退时先停流并停新写入与签发，排空相应任务。单独退回 `voice_presets_v1` 会丢失待启动标志，保留会话状态。再升级也不能据此恢复可取消资格。更早版本另见[凭据回滚约束](VOICE_PRESETS_AND_PRACTICE.md#设置协议和部署)。
 
@@ -108,11 +110,11 @@ Web 只接收 `LIVEKIT_UPSTREAM`，默认采用同一组插值的 `LIVEKIT_URL`�
 2. 让旧版 Worker 排空任务。使用下列只读查询确认所有版本的 `pending`、`running` 均为零，
    包括等待重试和等待超时恢复的任务。未排空先处理阻塞，禁止手改版本或批量标记完成。
 3. 停止全部旧版 Worker，确认没有自动重启的旧实例，复查队列仍为空。保持流量暂停，
-   同步切换 API 与 Worker 到同一发布版本，确认所有生产者和消费者都使用 v3，再恢复流量。
+   同步切换 API 与 Worker 到同一发布版本，确认所有生产者和消费者都使用 v4，再恢复流量。
    `system-ready` 只能证明数据库连接可用。
-4. 回滚时同样先暂停生产并等在途写入完成。已产生 v3 任务时保留或恢复可用的 v3 Worker
-   排空，再停止全部 v3 Worker，复查队列，恢复配套旧 API 与旧 Worker，核实同版后再开放流量。
-   若无法安全排空，保持暂停并单独评审，禁止让旧 Worker 接管遗留 v3 任务。
+4. 回滚时同样先暂停生产并等在途写入完成。已产生 v4 任务时保留或恢复可用的 v4 Worker
+   排空，再停止全部 v4 Worker，复查队列，恢复配套旧 API 与旧 Worker，核实同版后再开放流量。
+   若无法安全排空，保持暂停并单独评审，禁止让旧 Worker 接管遗留 v4 任务。
 
 ```sql
 SELECT evaluator_version, status, count(*)
@@ -121,7 +123,7 @@ WHERE status IN ('pending', 'running')
 GROUP BY evaluator_version, status;
 ```
 
-意外遗留的 v1/v2 待处理任务仍保留冻结版本与证据，v3 Worker 执行时按原版本保护写
+意外遗留的 v1/v2/v3 待处理任务仍保留冻结版本与证据，v4 Worker 执行时按原版本保护写
 `not_assessed`。不重判历史终态，不修改目标或材料版本。
 
 ## 切换边界

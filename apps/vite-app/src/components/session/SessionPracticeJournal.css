@@ -10,16 +10,15 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 100%;
-  overflow: hidden;
   padding: clamp(1.1rem, 3vw, 1.5rem);
 }
 
 .practice-session__status::before {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 0.2rem;
-  background: var(--accent-soft-border);
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(to right, var(--accent-soft-border) 0.2rem, transparent 0.2rem);
+  pointer-events: none;
   content: "";
 }
 
@@ -107,7 +106,9 @@
 }
 
 .practice-session__end {
-  min-width: 7.5rem;
+  min-width: min(100%, 7.5rem);
+  max-width: 100%;
+  overflow-wrap: anywhere;
   min-height: 44px;
   padding: 0.55rem 1rem;
   border: 1px solid var(--danger-border);
@@ -140,9 +141,8 @@
 
 .practice-transcript {
   display: flex;
-  min-height: 100%;
   flex-direction: column;
-  overflow: hidden;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   background: var(--surface);
@@ -151,6 +151,7 @@
 
 .practice-transcript__header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 0.8rem;
@@ -196,11 +197,18 @@
 }
 
 .practice-transcript__log {
-  flex: 1;
-  min-height: 15rem;
+  /* 让转录只在列表内滚动，给下方的回答提示留出空间。
+     短屏或大字号时保留可读高度，允许整页自然滚动。 */
+  block-size: max(15rem, 30vh);
+  block-size: max(15rem, 30dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+.practice-transcript__log:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .practice-transcript__empty {
@@ -432,6 +440,22 @@
   }
 }
 
+@media (width < 40rem) {
+  /* 留出回答提示和费用说明的位置，不压缩字幕正文和触控区。 */
+  .session-layout.practice-session {
+    row-gap: 0.75rem;
+  }
+
+  .practice-session__state {
+    min-height: 8.75rem;
+    padding-block: 0.875rem;
+  }
+
+  .practice-transcript__header {
+    padding-block: 0.75rem;
+  }
+}
+
 @media (min-width: 40rem) {
   .practice-transcript__turn {
     grid-template-columns: 5rem minmax(0, 1fr);
@@ -459,7 +483,19 @@
   }
 
   .practice-transcript {
-    min-height: 100%;
+    /* App 上下安全区内边距 + 通话布局桌面 p-6；短屏和大字号由页面自然滚动。 */
+    --practice-session-vertical-insets: calc(
+      max(1.5rem, env(safe-area-inset-top, 0px)) + max(1.5rem, env(safe-area-inset-bottom, 0px)) +
+        3rem
+    );
+    block-size: max(22rem, calc(100vh - var(--practice-session-vertical-insets)));
+    block-size: max(22rem, calc(100dvh - var(--practice-session-vertical-insets)));
+  }
+
+  .practice-transcript__log {
+    flex: 1 1 0;
+    min-block-size: 0;
+    block-size: auto;
   }
 }
 

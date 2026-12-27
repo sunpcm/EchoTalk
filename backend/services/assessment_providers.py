@@ -122,33 +122,30 @@ class DemoMockPronunciationProvider:
         )
 
 
+_GRAMMAR_BOUNDARY = re.compile(r"[.!?;。！？；…\r\n]+")
 _GRAMMAR_RULES = [
     {
         "pattern": re.compile(
-            r"(?:yesterday|last\s+\w+|ago|before)\b.*?\bI\s+go\b",
+            r"\b(?:yesterday|last\s+\w+|ago|before)\b.*?\b(I\s+go)\b",
             re.IGNORECASE,
         ),
         "skill_tag": "verb_tense_past",
         "error_type": "wrong_tense",
-        "extract": re.compile(r"\bI\s+go\b", re.IGNORECASE),
     },
     {
-        "pattern": re.compile(r"\bI\s+go\b.*?\byesterday\b", re.IGNORECASE),
+        "pattern": re.compile(r"\b(I\s+go)\b.*?\byesterday\b", re.IGNORECASE),
         "skill_tag": "verb_tense_past",
         "error_type": "wrong_tense",
-        "extract": re.compile(r"\bI\s+go\b", re.IGNORECASE),
     },
     {
-        "pattern": re.compile(r"\b(he|she|it)\s+(go|have|do)\b", re.IGNORECASE),
+        "pattern": re.compile(r"\b((?:he|she|it)\s+(?:go|have|do))\b", re.IGNORECASE),
         "skill_tag": "subject_verb_agreement",
         "error_type": "wrong_3p_verb",
-        "extract": re.compile(r"\b(he|she|it)\s+(go|have|do)\b", re.IGNORECASE),
     },
     {
-        "pattern": re.compile(r"\bI\s+goes\b", re.IGNORECASE),
+        "pattern": re.compile(r"\b(I\s+goes)\b", re.IGNORECASE),
         "skill_tag": "subject_verb_agreement",
         "error_type": "wrong_3p_verb",
-        "extract": re.compile(r"\bI\s+goes\b", re.IGNORECASE),
     },
 ]
 
@@ -167,18 +164,20 @@ def _grammar_correction(original: str, error_type: str) -> str:
 
 
 class DemoRuleGrammarProvider:
-    metadata = AssessmentMetadata("demo_rule", None, "demo-grammar-rules-v1", True, 0.5)
+    metadata = AssessmentMetadata("demo_rule", None, "demo-grammar-rules-v2", True, 0.5)
 
     async def evaluate(self, value: TranscriptAssessmentInput) -> GrammarEvaluation:
         detected: set[str] = set()
         findings: list[GrammarFinding] = []
+        sentences = _GRAMMAR_BOUNDARY.split(value.text)
         for rule in _GRAMMAR_RULES:
             if rule["skill_tag"] in detected:
                 continue
-            match = rule["pattern"].search(value.text)
-            if match:
-                extract_match = rule["extract"].search(value.text)
-                original = extract_match.group() if extract_match else match.group()
+            for sentence in sentences:
+                match = rule["pattern"].search(sentence)
+                if not match:
+                    continue
+                original = match.group(1)
                 findings.append(
                     GrammarFinding(
                         rule["skill_tag"],
@@ -189,6 +188,7 @@ class DemoRuleGrammarProvider:
                     )
                 )
                 detected.add(rule["skill_tag"])
+                break
         return GrammarEvaluation(self.metadata, tuple(findings))
 
 

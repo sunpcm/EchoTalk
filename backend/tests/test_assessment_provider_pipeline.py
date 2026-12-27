@@ -393,7 +393,13 @@ async def test_replacement_return_metadata_is_persisted_not_demo_or_declaration(
 
 
 @pytest.mark.asyncio
-async def test_real_demo_keeps_order_metadata_and_internal_coverage(pipeline):
+@pytest.mark.parametrize(
+    ("first", "last", "expected"),
+    [("I go", "yesterday", 0), ("I go yesterday", "I go every day", 1)],
+)
+async def test_real_demo_respects_boundaries_metadata_and_internal_coverage(
+    pipeline, first, last, expected
+):
     async with pipeline.factory() as db, db.begin():
         await db.execute(
             delete(Transcript).where(Transcript.session_id == pipeline.session_id)
@@ -403,13 +409,13 @@ async def test_real_demo_keeps_order_metadata_and_internal_coverage(pipeline):
                 Transcript(
                     session_id=pipeline.session_id,
                     role=TranscriptRole.user,
-                    content="yesterday",
+                    content=last,
                     timestamp_ms=20,
                 ),
                 Transcript(
                     session_id=pipeline.session_id,
                     role=TranscriptRole.user,
-                    content="I go",
+                    content=first,
                     timestamp_ms=10,
                 ),
             ]
@@ -423,7 +429,8 @@ async def test_real_demo_keeps_order_metadata_and_internal_coverage(pipeline):
             result.assessment.phoneme_alignment
         )
         assert result.coverage.grammar.status == "evaluated"
-        assert result.coverage.grammar.result_count == 1
+        assert result.coverage.grammar.result_count == expected
+        assert result.coverage.grammar.metadata.model_version == "demo-grammar-rules-v2"
         assert (
             result.assessment.source,
             result.assessment.provider,
@@ -434,6 +441,10 @@ async def test_real_demo_keeps_order_metadata_and_internal_coverage(pipeline):
         error = await db.scalar(
             select(GrammarError).where(GrammarError.session_id == pipeline.session_id)
         )
+        if not expected:
+            assert error is None
+            assert result.grammar_errors == []
+            return
         assert (error.original, error.corrected) == ("I go", "I went")
         assert (
             error.source,
@@ -441,7 +452,7 @@ async def test_real_demo_keeps_order_metadata_and_internal_coverage(pipeline):
             error.model_version,
             error.is_synthetic,
             error.confidence,
-        ) == ("demo_rule", None, "demo-grammar-rules-v1", True, 0.5)
+        ) == ("demo_rule", None, "demo-grammar-rules-v2", True, 0.5)
 
 
 @pytest.mark.asyncio

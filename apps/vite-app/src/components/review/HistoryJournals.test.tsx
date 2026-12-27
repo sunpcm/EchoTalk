@@ -395,6 +395,20 @@ describe("按已完成会话只读回看", () => {
     expect(startSession).not.toHaveBeenCalled();
   });
 
+  it("旧手记隐藏模拟纠错和关联复练，不会丢弃整份手记", async () => {
+    vi.mocked(api.getGrammarErrors).mockResolvedValueOnce([
+      { ...correction, source: "demo_rule", is_synthetic: true },
+    ]);
+    await mount();
+    await open();
+    expect(screen.getByText(t.noPersonalFeedback)).toBeVisible();
+    expect(screen.getByText(zhCN.assessment.noFeedbackNote)).toBeVisible();
+    expect(screen.queryByText(correction.original)).toBeNull();
+    expect(screen.queryByText(correction.corrected)).toBeNull();
+    expect(screen.queryByText(zhCN.assessment.practiceButton)).toBeNull();
+    expect(screen.getByTestId("goal-results")).toHaveTextContent(zhCN.sessionGoals.notConfigured);
+  });
+
   it("拒绝串号任务与纠错，原始错误不外露，可显式重读", async () => {
     vi.mocked(api.getAnalysisStatus).mockResolvedValueOnce({ ...job, session_id: b });
     vi.mocked(api.getGrammarErrors).mockResolvedValueOnce([

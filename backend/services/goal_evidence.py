@@ -2,14 +2,17 @@
 
 import re
 
-_REPORTED_SPEECH_RE = re.compile(
+REPORTED_SPEAKER_PATTERN = (
     r"\b(?:my|your|his|her|their|our|the)?\s*"
     r"(?:friend|teacher|professor|boss|manager|colleague|classmate|"
     r"co-worker|coworker|sister|brother|mother|mom|father|dad|"
     r"he|she|they|customer|client|person|guy|man|woman|someone|somebody|"
     r"receptionist|waiter|waitress|partner|wife|husband|child|kid|"
     r"doctor|nurse)\b"
-    r"\s+(?:said|says|told|tells|asked|asks|mentioned|quoted|"
+)
+_REPORTED_SPEECH_RE = re.compile(
+    REPORTED_SPEAKER_PATTERN
+    + r"\s+(?:said|says|told|tells|asked|asks|mentioned|quoted|"
     r"explained|replied)\b"
 )
 

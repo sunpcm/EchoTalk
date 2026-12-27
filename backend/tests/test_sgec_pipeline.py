@@ -845,6 +845,12 @@ async def test_targeted_practice_after_real_correction(pipeline, monkeypatch):
                     (owner, "I went to the airport.", advanced),
                     (owner, "My teacher said this. I went to the park.", binding),
                     (owner, "Let me read the example. I went to the park.", advanced),
+                    (
+                        owner,
+                        ("Let me read the example aloud.", "I went to the park."),
+                        binding,
+                    ),
+                    (owner, "Here is the model answer. I went to the park.", advanced),
                     (owner, "This is just an example. I went to the park.", binding),
                     (owner, "What does this mean? I went to the park.", advanced),
                     (

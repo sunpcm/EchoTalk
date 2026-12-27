@@ -728,6 +728,9 @@ async def test_execute_writes_terminal_results_atomically(eval_pg: EvalHarness) 
         ("v2", "v3", "not_assessed"),
         ("v3", "v2", "not_assessed"),
         ("v3", "v3", "achieved"),
+        ("v3", "v4", "not_assessed"),
+        ("v4", "v3", "not_assessed"),
+        ("v4", "v4", "achieved"),
     ],
 )
 async def test_evaluator_version_guard_during_upgrade_and_rollback(
@@ -775,29 +778,30 @@ async def test_evaluator_version_guard_during_upgrade_and_rollback(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "old_version", ["deterministic-goal-v1", "deterministic-goal-v2"]
+    "old_version",
+    ["deterministic-goal-v1", "deterministic-goal-v2", "deterministic-goal-v3"],
 )
-async def test_v3_runs_use_version_guard_without_rewriting_history(
+async def test_v4_runs_use_version_guard_without_rewriting_history(
     eval_pg: EvalHarness, monkeypatch, old_version
 ) -> None:
     service = _service_api()
     model = _model_api()
     rules = _require_module("services.goal_rules")
 
-    _user_id, _session_id, v3_run = await _bootstrap_run(
+    _user_id, _session_id, v4_run = await _bootstrap_run(
         eval_pg,
         utterances=[
             "My name is Anna and I am a product manager.",
             "What do you do for work?",
         ],
     )
-    assert v3_run is not None
-    assert rules.EVALUATOR_VERSION == "deterministic-goal-v3"
-    assert v3_run.evaluator_version == "deterministic-goal-v3"
+    assert v4_run is not None
+    assert rules.EVALUATOR_VERSION == "deterministic-goal-v4"
+    assert v4_run.evaluator_version == "deterministic-goal-v4"
     async with eval_pg.factory() as db, db.begin():
         claimed = await service.claim_next_goal_run(db)
-        assert claimed == v3_run.id
-        await service.execute_claimed_goal_run(v3_run.id, db)
+        assert claimed == v4_run.id
+        await service.execute_claimed_goal_run(v4_run.id, db)
 
     with monkeypatch.context() as version_override:
         version_override.setattr(
@@ -810,7 +814,7 @@ async def test_v3_runs_use_version_guard_without_rewriting_history(
             utterances=["My name is Anna and I am a product manager."],
         )
     assert pending_old_run is not None
-    assert rules.EVALUATOR_VERSION == "deterministic-goal-v3"
+    assert rules.EVALUATOR_VERSION == "deterministic-goal-v4"
     assert pending_old_run.evaluator_version == old_version
     async with eval_pg.factory() as db, db.begin():
         pending_old = await db.get(model.GoalRun, pending_old_run.id)
@@ -866,7 +870,7 @@ async def test_v3_runs_use_version_guard_without_rewriting_history(
             claimed = await service.claim_next_goal_run(db)
             assert claimed == successful_old_run.id
             await service.execute_claimed_goal_run(successful_old_run.id, db)
-    assert rules.EVALUATOR_VERSION == "deterministic-goal-v3"
+    assert rules.EVALUATOR_VERSION == "deterministic-goal-v4"
 
     async with eval_pg.factory() as db:
         successful_old = await db.get(model.GoalRun, successful_old_run.id)

@@ -51,7 +51,7 @@ export function useLocalParticipant() {
 
 export function useTrackTranscription() {
   return {
-    segments: [
+    segments: window.__fixtureTranscript ?? [
       {
         id: "fixture-transcript",
         text: "I want to practice English.",
@@ -426,4 +426,199 @@ test.describe("CP-05 会话界面动态桌面与键盘", () => {
     ).toBe(1);
     expect(apiWrites).toEqual([]);
   });
+});
+
+async function setTranscript(page: Page, count: number) {
+  await page.evaluate((count) => {
+    const w = window as Window & { __fixtureTranscript?: unknown[] };
+    w.__fixtureTranscript = Array.from({ length: count }, (_, i) => ({
+      id: `turn-${i}`,
+      text: `Transcript ${i}: ${"We practice speaking English every day. ".repeat(3)}`,
+      final: true,
+      firstReceivedTime: i,
+    }));
+    window.dispatchEvent(new Event("fixture-livekit-update"));
+  }, count);
+  // The fixture supplies the same stream to both track subscriptions.
+  await expect(page.getByRole("log").locator("article")).toHaveCount(count * 2);
+}
+
+test("手机上展开转录时，五轮和长对话的回答提示入口与结束按钮都在首屏", async ({ page }) => {
+  await openSession(page, 390, 844);
+  // Match App's inline padding and reserve the real control bar height in the offline fixture.
+  await page.addStyleTag({
+    content: `
+      [data-testid="fixture-surface"] { padding-inline: 1rem; }
+      .practice-session__audio-controls { min-height: var(--control-bar-height, 69px); }
+    `,
+  });
+  const toggle = recommendationToggle(page);
+  const cost = page.locator("#answer-recommendations-cost");
+  const end = page.getByRole("button", { name: zhCN.conversation.endButton });
+  const log = page.getByRole("log", { name: zhCN.chat.title });
+  for (const count of [2, 5, 45]) {
+    await setTranscript(page, count);
+    await expect(transcriptFoldToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    await expect(end).toBeInViewport({ ratio: 1 });
+    await expect(cost).toBeVisible();
+    // Exclude the fixture disclaimer. Allow 59px and 34px for top and bottom safe areas.
+    const contentHeight = await cost.evaluate((notice) => {
+      const room = notice.closest(".lk-room-container")!;
+      return notice.getBoundingClientRect().bottom - room.getBoundingClientRect().top;
+    });
+    expect(contentHeight).toBeLessThanOrEqual(844 - 59 - 34);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await expect
+      .poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+      .toBeLessThanOrEqual(2);
+  }
+  await toggle.click();
+  await expect(recommendationRegion(page).getByRole("button")).toHaveCount(3);
+});
+
+test("长转录独立滚动：布局稳定、跟随、历史及折叠", async ({ page }) => {
+  const apiWrites = trackApiWrites(page);
+  await openSession(page);
+  await expect(recommendationToggle(page)).toHaveAttribute("aria-expanded", "false");
+  await recommendationToggle(page).click();
+  await expect(recommendationRegion(page).getByRole("button")).toHaveCount(3);
+
+  const log = page.getByRole("log", { name: zhCN.chat.title });
+  const endButton = page.getByRole("button", { name: zhCN.conversation.endButton });
+  const append = (count: number) => setTranscript(page, count);
+  const geometry = () =>
+    page.evaluate(() => {
+      const measure = (selector: string) => {
+        const rect = document.querySelector(selector)!.getBoundingClientRect();
+        return [rect.x + window.scrollX, rect.y + window.scrollY, rect.width, rect.height];
+      };
+      return [
+        ...measure(".practice-session__status"),
+        ...measure(".practice-session__controls"),
+        ...measure(".practice-session__end"),
+        ...measure(".session-layout__recommendations"),
+        ...measure(".practice-transcript__header"),
+        ...measure(".practice-transcript__log"),
+        document.documentElement.scrollHeight,
+      ];
+    });
+  const expectDesktopPanelHeight = async () => {
+    // Fixture has its own disclaimer, so measure the product card itself, not its viewport position.
+    // At normal desktop font size and zero safe-area insets: App 3rem + session p-6 = 6rem.
+    const { height, expected } = await page.locator(".practice-transcript").evaluate((element) => ({
+      height: element.getBoundingClientRect().height,
+      expected:
+        window.innerHeight - 6 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+    }));
+    expect(Math.abs(height - expected)).toBeLessThanOrEqual(1);
+  };
+  await expectDesktopPanelHeight();
+  const baseline = await geometry();
+  const expectStableLayout = async () => {
+    const current = await geometry();
+    for (const [index, value] of current.entries()) {
+      expect(Math.abs(value - baseline[index]!), `geometry dimension ${index}`).toBeLessThanOrEqual(
+        1,
+      );
+    }
+  };
+  const scrollMetrics = () =>
+    log.evaluate((element) => ({
+      top: element.scrollTop,
+      remaining: element.scrollHeight - element.clientHeight - element.scrollTop,
+      overflow: element.scrollHeight - element.clientHeight,
+    }));
+  const expectFollowing = async () => {
+    await expect.poll(async () => (await scrollMetrics()).remaining).toBeLessThanOrEqual(2);
+    await expect
+      .poll(() =>
+        log.evaluate((element) => {
+          const latest = element.querySelector('[aria-current="true"]')!.getBoundingClientRect();
+          const bounds = element.getBoundingClientRect();
+          return latest.top < bounds.bottom && latest.bottom <= bounds.bottom + 1;
+        }),
+      )
+      .toBe(true);
+  };
+
+  await append(40);
+  await expect.poll(async () => (await scrollMetrics()).overflow).toBeGreaterThan(500);
+  await expectFollowing();
+  await expectStableLayout();
+  await append(80);
+  await expectFollowing();
+  await expectStableLayout();
+
+  await log.focus();
+  await expect(log).toBeFocused();
+  await log.evaluate((element) => (element.scrollTop = 0));
+  await expect.poll(async () => (await scrollMetrics()).top).toBeLessThanOrEqual(2);
+  // Wait for the actual scroll event to update the component's follow state.
+  await log.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  const historyTop = (await scrollMetrics()).top;
+  await append(100);
+  expect(Math.abs((await scrollMetrics()).top - historyTop)).toBeLessThanOrEqual(2);
+  await expectStableLayout();
+  await log.evaluate((element) => (element.scrollTop = element.scrollHeight));
+  await expectFollowing();
+  await log.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await append(120);
+  await expectFollowing();
+
+  await log.evaluate((element) => (element.scrollTop = 0));
+  await expect.poll(async () => (await scrollMetrics()).top).toBeLessThanOrEqual(2);
+  await transcriptFoldToggle(page).click();
+  await expect(log.locator("article:visible")).toHaveCount(1);
+  await expectFollowing();
+  await append(121);
+  await expect(log.locator("article:visible")).toHaveCount(1);
+  await expectFollowing();
+  await transcriptFoldToggle(page).click();
+  await expect(log.locator("article:visible")).toHaveCount(242);
+  await expectFollowing();
+  await expectStableLayout();
+
+  for (const viewport of [
+    { width: 1104, height: 800 },
+    { width: 1104, height: 400 },
+    { width: 390, height: 844 },
+    { width: 320, height: 400 },
+  ]) {
+    await page.setViewportSize(viewport);
+    if (viewport.width < 1024) {
+      const toggle = recommendationToggle(page);
+      if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+      await expectNarrowOrder(page);
+    } else {
+      await expectWideTwoColumnLayout(page);
+      if (viewport.height === 800) await expectDesktopPanelHeight();
+    }
+    await expectNoHorizontalOverflow(page);
+    await expectVisibleControlsAreReachable(page);
+    await endButton.scrollIntoViewIfNeeded();
+    await expect(endButton).toBeInViewport({ ratio: 1 });
+  }
+
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  await page.setViewportSize({ width: 390, height: 400 });
+  await expectNoHorizontalOverflow(page);
+  await expectNarrowOrder(page);
+  await expectVisibleControlsAreReachable(page);
+  await endButton.scrollIntoViewIfNeeded();
+  await expect(endButton).toBeInViewport({ ratio: 1 });
+  expect(apiWrites).toEqual([]);
 });

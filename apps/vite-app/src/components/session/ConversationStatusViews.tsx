@@ -190,6 +190,15 @@ export function RoomUnavailableView() {
 /** 连接中断/失败视图：语音连接已中断，音频已停止 */
 export function ConnectionFailedView() {
   const goHome = useAppStore((state) => state.goHome);
+  const reason = useConversationStore((state) =>
+    state._sessionState.phase === "connection_failed" ? state._sessionState.reason : undefined,
+  );
+  const message =
+    reason === "mic_permission"
+      ? tConv.micPermission
+      : reason === "teacher_timeout"
+        ? tConv.teacherTimeout
+        : tConv.connectionFailedMessage;
 
   return (
     <div className="practice-status-view" data-testid="connection-failed-view">
@@ -208,9 +217,7 @@ export function ConnectionFailedView() {
             <h1 className="practice-status-view__title text-danger-text">
               {tConv.connectionFailedTitle}
             </h1>
-            <p className="practice-status-view__message text-danger-text mt-2 text-sm">
-              {tConv.connectionFailedMessage}
-            </p>
+            <p className="practice-status-view__message text-danger-text mt-2 text-sm">{message}</p>
           </div>
         </div>
       </div>

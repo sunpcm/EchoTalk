@@ -75,9 +75,12 @@ export interface DispatchFailedConversationSessionState {
   readonly sessionId?: string;
 }
 
+export type ConnectionFailureReason = "mic_permission" | "teacher_timeout";
+
 export interface ConnectionFailedConversationSessionState {
   readonly phase: "connection_failed";
   readonly sessionId?: string;
+  readonly reason?: ConnectionFailureReason;
 }
 
 export type ConversationSessionState =
@@ -195,10 +198,13 @@ export function createDispatchFailedConversationSessionState(
 
 export function createConnectionFailedConversationSessionState(
   sessionId?: string | null,
+  reason?: ConnectionFailureReason,
 ): ConnectionFailedConversationSessionState {
-  return isNonEmptyString(sessionId)
-    ? { phase: "connection_failed", sessionId }
-    : { phase: "connection_failed" };
+  return {
+    phase: "connection_failed",
+    ...(isNonEmptyString(sessionId) && { sessionId }),
+    ...(reason && { reason }),
+  };
 }
 
 /**
@@ -411,7 +417,7 @@ export type ConversationSessionEvent =
     }
   | { readonly type: "activate" }
   | { readonly type: "fail_dispatch" }
-  | { readonly type: "fail_connection" }
+  | { readonly type: "fail_connection"; readonly reason?: ConnectionFailureReason }
   | { readonly type: "begin_end" }
   | { readonly type: "finish_end" }
   | { readonly type: "fail_end" }
@@ -459,7 +465,7 @@ export function reduceConversationSession(
         : state;
     case "fail_connection":
       return isConnectingOrActiveConversationSession(state)
-        ? createConnectionFailedConversationSessionState(sessionIdOf(state))
+        ? createConnectionFailedConversationSessionState(sessionIdOf(state), event.reason)
         : state;
     case "begin_end": {
       if (state.phase === "idle" || state.phase === "ended" || state.phase === "ending") {

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ConnectionState, ParticipantKind } from "livekit-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActiveConversation } from "./ActiveConversation";
+import { stopRoomLocalTracks } from "./roomAudio";
 import { useAppStore } from "@/store/appStore";
 import { voiceZh } from "@/i18n/voice-zh";
 import { zhCN } from "@/i18n/zh-CN";
@@ -26,6 +27,7 @@ const h = vi.hoisted(() => {
   const localParticipant = { sid: "learner", performRpc: vi.fn() };
   return {
     voiceState: { state: "listening", audioTrack: null as unknown },
+    teacherPresent: true,
     connectionState: "connected",
     agent,
     room: {
@@ -41,7 +43,11 @@ const h = vi.hoisted(() => {
 
 vi.mock("@livekit/components-react", () => ({
   useConnectionState: () => h.connectionState,
-  useVoiceAssistant: () => ({ ...h.voiceState, agent: h.agent, agentTranscriptions: h.teacher }),
+  useVoiceAssistant: () => ({
+    ...h.voiceState,
+    agent: h.teacherPresent ? h.agent : undefined,
+    agentTranscriptions: h.teacher,
+  }),
   useLocalParticipant: () => ({ localParticipant: h.room.localParticipant }),
   useTrackTranscription: () => ({ segments: [] }),
   useIsSpeaking: () => false,
@@ -92,11 +98,19 @@ function renderActive(props = baseProps) {
   return render(<ActiveConversation {...props} />);
 }
 
+function advanceTime(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
 describe("R2-11 ActiveConversation header & layout", () => {
   beforeEach(() => {
     useAppStore.getState().goHome();
     setPresentation(null);
     h.voiceState = { state: "listening", audioTrack: null };
+    h.teacherPresent = true;
+    vi.mocked(stopRoomLocalTracks).mockClear();
     h.connectionState = ConnectionState.Connected;
     h.agent.sid = "agent-1";
     h.agent.kind = ParticipantKind.AGENT;
@@ -122,6 +136,77 @@ describe("R2-11 ActiveConversation header & layout", () => {
     renderActive();
     expect(screen.getByText("正在思考...")).toBeInTheDocument();
     expect(screen.queryByText(zhCN.conversation.connecting)).not.toBeInTheDocument();
+  });
+
+  it("外教迟到及初始化期间不引导开口，就绪撤销超时，随后掉线重新计时", () => {
+    vi.useFakeTimers();
+    useAppStore.setState({
+      sessionId: baseProps.sessionId,
+      sessionGen: baseProps.sessionGen,
+      connectionState: "active",
+      token: "fixture",
+      wsUrl: "wss://fixture.invalid",
+    });
+    // A missing agent wins over any stale state carried by the hook.
+    h.teacherPresent = false;
+    const { rerender } = renderActive();
+    const title = () => screen.getByRole("heading", { level: 1 });
+    expect(title()).toHaveTextContent(zhCN.conversation.waitingForTeacher);
+    expect(screen.getByRole("button", { name: zhCN.conversation.endButton })).toBeEnabled();
+    advanceTime(12_000);
+    h.teacherPresent = true;
+    for (const state of ["connecting", "initializing", "idle", "unknown"]) {
+      h.voiceState.state = state;
+      rerender(<ActiveConversation {...baseProps} />);
+      expect(title()).toHaveTextContent(zhCN.conversation.waitingForTeacher);
+    }
+    advanceTime(7_999);
+    for (const state of ["speaking", "listening", "thinking"] as const) {
+      h.voiceState.state = state;
+      rerender(<ActiveConversation {...baseProps} />);
+      expect(title()).toHaveTextContent(zhCN.conversation[state]);
+      advanceTime(21_000);
+      expect(useAppStore.getState().connectionState).toBe("active");
+    }
+    h.teacherPresent = false;
+    h.voiceState.state = "connecting";
+    rerender(<ActiveConversation {...baseProps} />);
+    expect(title()).toHaveTextContent(zhCN.conversation.waitingForTeacher);
+    advanceTime(19_999);
+    expect(stopRoomLocalTracks).not.toHaveBeenCalled();
+    advanceTime(1);
+    expect(stopRoomLocalTracks).toHaveBeenCalledWith(h.room);
+    expect(useAppStore.getState()._sessionState).toEqual({
+      phase: "connection_failed",
+      sessionId: baseProps.sessionId,
+      reason: "teacher_timeout",
+    });
+    expect(h.room.localParticipant.performRpc).not.toHaveBeenCalled();
+  });
+
+  it("恢复同名房间重新计时，上一代和卸载后的超时不误停音轨", () => {
+    vi.useFakeTimers();
+    h.voiceState.state = "initializing";
+    useAppStore.setState({
+      sessionId: baseProps.sessionId,
+      sessionGen: baseProps.sessionGen,
+      connectionState: "active",
+      token: "fixture",
+      wsUrl: "wss://fixture.invalid",
+    });
+    const { rerender, unmount } = renderActive();
+    advanceTime(15_000);
+    act(() => {
+      useAppStore.setState({ sessionGen: 2 });
+    });
+    rerender(<ActiveConversation {...baseProps} sessionGen={2} />);
+    advanceTime(19_999);
+    expect(stopRoomLocalTracks).not.toHaveBeenCalled();
+    unmount();
+    vi.mocked(stopRoomLocalTracks).mockClear();
+    advanceTime(20_000);
+    expect(stopRoomLocalTracks).not.toHaveBeenCalled();
+    expect(useAppStore.getState().connectionState).toBe("active");
   });
 
   it("初次 Disconnected 仍展示连接中，不误标为失联", () => {

@@ -34,6 +34,7 @@ import {
   isStartingConversationSession,
   projectConversationSessionState,
   reduceConversationSession,
+  type ConnectionFailureReason,
   type ConnectionState,
   type ConversationSessionEvent,
   type ConversationSessionProjection,
@@ -133,7 +134,11 @@ export interface ConversationSlice {
   /** 标记 Agent 调度失败：立即清除 Token/URL，状态进入 dispatch_failed */
   failDispatch: (forSessionId?: string, forGen?: number) => void;
   /** 标记语音连接失败或中断：立即清除 Token/URL，状态进入 connection_failed */
-  failConnection: (forSessionId?: string, forGen?: number) => void;
+  failConnection: (
+    forSessionId?: string,
+    forGen?: number,
+    reason?: ConnectionFailureReason,
+  ) => void;
 
   /** 开始新会话：能力检查 -> 创建 session -> 获取 token -> 进入连接编排 */
   startSession: (
@@ -444,7 +449,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
       }));
     },
 
-    failConnection: (forSessionId?: string, forGen?: number) => {
+    failConnection: (forSessionId, forGen, reason) => {
       const state = get();
       if (forSessionId && state.sessionId !== forSessionId) {
         return;
@@ -456,7 +461,7 @@ export function createConversationSlice<TState extends ConversationSlice = Conve
         return;
       }
       currentStartupTracker?.cleanup();
-      setSession({ type: "fail_connection" }, () => ({
+      setSession({ type: "fail_connection", reason }, () => ({
         error: null,
       }));
     },
