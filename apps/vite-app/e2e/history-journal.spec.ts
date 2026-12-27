@@ -191,7 +191,9 @@ test("从活动列表结束，今日查看排队，离开后从周记录重开�
   await dialog.getByRole("button", { name: zhCN.sessionGoals.retry }).click();
   await expect(dialog.getByText("I went yesterday.")).toBeVisible();
   await expect(dialog.getByText(t.correctionSource)).toBeVisible();
-  await expect(dialog.getByText(t.scoreHint)).toBeVisible();
+  await expect(dialog.getByText(t.noRecordedScore)).toBeVisible();
+  await expect(dialog.getByText(zhCN.assessment.scoreLabel, { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("82", { exact: true })).toHaveCount(0);
   await expect(dialog.getByText("已在 2 次复练中用对")).toBeVisible();
   await expect(dialog.getByRole("button", { name: zhCN.assessment.practiceButton })).toBeEnabled();
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);

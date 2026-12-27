@@ -1,4 +1,5 @@
 import React from "react";
+import { MediaDeviceFailure } from "livekit-client";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { VoiceInterface, stopRoomLocalTracks } from "./VoiceInterface";
@@ -108,6 +109,7 @@ const capturedRoomCallbacks = new Map<
     instanceId: string;
     onConnected?: () => void;
     onError?: (err: Error) => void;
+    onMediaDeviceFailure?: (failure?: MediaDeviceFailure, kind?: MediaDeviceKind) => void;
     onDisconnected?: (reason?: unknown) => void;
     trackStopMock: ReturnType<typeof vi.fn>;
   }
@@ -125,11 +127,13 @@ vi.mock("@livekit/components-react", () => ({
     children,
     onConnected,
     onError,
+    onMediaDeviceFailure,
     onDisconnected,
   }: {
     children: React.ReactNode;
     onConnected?: () => void;
     onError?: (err: Error) => void;
+    onMediaDeviceFailure?: (failure?: MediaDeviceFailure, kind?: MediaDeviceKind) => void;
     onDisconnected?: (reason?: unknown) => void;
   }) => {
     // 关键 P1：用 useState 生成独立实例标识与独立 Room
@@ -169,10 +173,11 @@ vi.mock("@livekit/components-react", () => ({
         instanceId,
         onConnected: handleConnected,
         onError,
+        onMediaDeviceFailure,
         onDisconnected,
         trackStopMock,
       });
-    }, [instanceId, handleConnected, onError, onDisconnected, trackStopMock]);
+    }, [instanceId, handleConnected, onError, onMediaDeviceFailure, onDisconnected, trackStopMock]);
 
     return (
       <MockRoomContext.Provider
@@ -1229,6 +1234,98 @@ describe("VoiceInterface - CP-02 client end release & generation protection", ()
   });
 
   describe("A13 Web connection failure, interruption, and Web lifecycle (CP-02/CP-05)", () => {
+    it.each(["NotAllowedError", "PermissionDeniedError", "MediaDevicesError"])(
+      "麦克风被拒 %s 立即停音，晚到错误不覆盖权限指引，恢复必须手动确认",
+      (source) => {
+        useAppStore.setState({
+          connectionState: "connecting",
+          appView: "session",
+          sessionId: "sess-mic",
+          token: "fixture",
+          wsUrl: "wss://fixture.invalid",
+        });
+        render(<VoiceInterface />);
+        const id = screen.getByTestId("livekit-room").getAttribute("data-instance-id")!;
+        const callbacks = capturedRoomCallbacks.get(id)!;
+        act(() => {
+          if (source === "MediaDevicesError") {
+            callbacks.onMediaDeviceFailure!(MediaDeviceFailure.PermissionDenied, "audioinput");
+          } else {
+            callbacks.onError!(new DOMException("private SDK details", source));
+          }
+          expect(callbacks.trackStopMock).toHaveBeenCalled();
+          callbacks.onError!(new Error("late network failure"));
+          callbacks.onDisconnected!();
+          callbacks.onConnected!();
+        });
+        expect(screen.queryByTestId("livekit-room")).toBeNull();
+        expect(screen.getByText(zhCN.conversation.micPermission)).toBeVisible();
+        expect(screen.queryByText(/private SDK details/)).toBeNull();
+        expect(useAppStore.getState()).toMatchObject({
+          connectionState: "connection_failed",
+          token: null,
+          wsUrl: null,
+          error: null,
+        });
+        fireEvent.click(screen.getByRole("button", { name: zhCN.dashboard.goHome }));
+        expect(useAppStore.getState()._sessionState).toEqual({ phase: "idle" });
+        expect(api.getSessionToken).not.toHaveBeenCalled();
+        expect(api.dispatchAgent).not.toHaveBeenCalled();
+        expect(api.endSession).not.toHaveBeenCalled();
+      },
+    );
+
+    it("调度成功但教师始终未到，刷新认证不延长等待，不自动续连或结束", async () => {
+      vi.useFakeTimers();
+      try {
+        useAppStore.setState({
+          connectionState: "connecting",
+          appView: "session",
+          sessionId: "sess-teacher",
+          token: "fixture",
+          wsUrl: "wss://fixture.invalid",
+        });
+        render(<VoiceInterface />);
+        await act(async () => {
+          fireEvent.click(screen.getByTestId("trigger-connected"));
+        });
+        expect(api.dispatchAgent).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(zhCN.conversation.waitingForTeacher)).toBeVisible();
+        const id = screen.getByTestId("livekit-room").getAttribute("data-instance-id")!;
+        const original = capturedRoomCallbacks.get(id)!;
+        act(() => {
+          vi.advanceTimersByTime(15_000);
+          vi.mocked(auth.getAuthRevision).mockReturnValue(2);
+          for (const listener of capturedAuthSnapshotListeners) listener(auth.getAuthSnapshot());
+        });
+        act(() => {
+          original.onMediaDeviceFailure!(MediaDeviceFailure.PermissionDenied, "audioinput");
+          vi.advanceTimersByTime(4_999);
+        });
+        expect(mockTrackStop).not.toHaveBeenCalled();
+        act(() => {
+          vi.advanceTimersByTime(1);
+          expect(original.trackStopMock).toHaveBeenCalled();
+        });
+        expect(screen.getByText(zhCN.conversation.teacherTimeout)).toBeVisible();
+        expect(screen.queryByTestId("livekit-room")).toBeNull();
+        expect(useAppStore.getState()).toMatchObject({
+          connectionState: "connection_failed",
+          sessionId: "sess-teacher",
+          token: null,
+          wsUrl: null,
+        });
+        fireEvent.click(screen.getByRole("button", { name: zhCN.dashboard.goHome }));
+        expect(useAppStore.getState().appView).toBe("dashboard");
+        expect(api.dispatchAgent).toHaveBeenCalledTimes(1);
+        expect(api.getSessionToken).not.toHaveBeenCalled();
+        expect(api.endSession).not.toHaveBeenCalled();
+        expect(usePollingAssessment).not.toHaveBeenCalledWith("sess-teacher");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("stops owned local tracks, clears token and wsUrl, unmounts room, and renders connection_failed view on SDK onError", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
 

@@ -131,12 +131,6 @@
   overflow-wrap: anywhere;
 }
 
-.practice-journal__tag--warning {
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-.practice-journal__synthetic,
 .practice-journal__notice,
 .practice-journal__state,
 .practice-journal__error-card {
@@ -145,24 +139,10 @@
   padding: clamp(1rem, 4vw, 1.35rem);
 }
 
-.practice-journal__synthetic {
-  border-left-color: var(--warning);
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
 .practice-journal__error-card {
   border-left-color: var(--danger);
   background: var(--danger-bg);
   color: var(--danger-text);
-}
-
-.practice-journal__synthetic {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.65rem;
-  font-size: 0.82rem;
-  line-height: 1.65;
 }
 
 .practice-journal__notice {

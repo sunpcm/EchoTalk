@@ -161,13 +161,13 @@ async def test_zero_observation_current_invocation_keeps_demo_metadata_facts():
     assert coverage["grammar"]["source_facts"] == {
         "source": "demo_rule",
         "provider": None,
-        "model_version": "demo-grammar-rules-v1",
+        "model_version": "demo-grammar-rules-v2",
         "is_synthetic": True,
     }
     assert coverage["grammar"]["metadata"] == {
         "source": "demo_rule",
         "provider": None,
-        "model_version": "demo-grammar-rules-v1",
+        "model_version": "demo-grammar-rules-v2",
         "is_synthetic": True,
         "confidence": 0.5,
     }

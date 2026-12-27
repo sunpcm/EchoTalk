@@ -1,9 +1,3 @@
-/**
- * 发音反馈组件。
- * 展示 overall_score、音素可视化、语法错误列表；两者皆无时展示中性空态。
- */
-
-import React from "react";
 import type { AssessmentResponse, GrammarErrorResponse } from "@/lib/api";
 import { PhonemeVisualizer } from "./PhonemeVisualizer";
 import { historyZh } from "@/i18n/history-zh";
@@ -26,30 +20,46 @@ function getScoreColor(score: number): string {
   return "text-danger";
 }
 
-function isDemo(item: AssessmentResponse | GrammarErrorResponse) {
-  return item.is_synthetic || item.source === "demo_rule" || item.source === "demo_mock";
-}
-
-function DemoNote({ score, id }: { score?: boolean; id?: string }) {
+// 历史和当次手记共用此边界。标记缺失或与演示来源冲突时，不把结果归给学员。
+function isPersonalFeedback(item: AssessmentResponse | GrammarErrorResponse) {
+  const source = typeof item.source === "string" ? item.source.trim().toLowerCase() : "";
   return (
-    <div role="note" id={id} className="practice-journal__synthetic">
-      <span className="font-semibold">{t.syntheticBadge}</span>
-      {score && <span>{historyZh.scoreHint}</span>}
-      <span>{t.syntheticHint}</span>
-    </div>
+    item.is_synthetic === false &&
+    source !== "" &&
+    ![
+      "demo_rule",
+      "demo_mock",
+      "offline_synthetic",
+      "legacy_unknown",
+      "legacy_mock",
+      "legacy_rule",
+    ].includes(source)
   );
 }
 
 export function PronunciationFeedback({
-  assessment,
-  grammarErrors,
+  assessment: score,
+  grammarErrors: findings,
   practiceSessionId,
   onPractice,
 }: PronunciationFeedbackProps) {
-  const scoreColor = assessment ? getScoreColor(assessment.overall_score) : "";
-  const scoreNoteId = React.useId();
-  const demoScore = assessment && isDemo(assessment);
-  const mixedGrammar = grammarErrors.some(isDemo) && grammarErrors.some((item) => !isDemo(item));
+  const assessment = score && isPersonalFeedback(score) ? score : null;
+  const grammarErrors = findings.filter(isPersonalFeedback);
+  // 空数组不能证明执行过真实语法评估，也不能断言学员没有错误。
+  if (!assessment && !grammarErrors.length) {
+    return (
+      <div
+        data-testid="assessment-no-feedback"
+        className="practice-journal__state practice-journal__state--muted"
+      >
+        <p className="practice-journal__state-title">{t.noFeedbackTitle}</p>
+        <p className="practice-journal__state-copy">
+          {score || findings.length ? historyZh.noPersonalFeedback : t.noFeedbackBody}
+        </p>
+        <p className="practice-journal__fine-print">{t.noFeedbackNote}</p>
+      </div>
+    );
+  }
 
   return (
     <div className="practice-journal__feedback">
@@ -62,10 +72,8 @@ export function PronunciationFeedback({
             </h2>
           </div>
 
-          {grammarErrors.every(isDemo) && <DemoNote />}
           <ol className="practice-journal__corrections">
             {grammarErrors.map((err) => {
-              const demo = isDemo(err);
               const hasCorrection = err.corrected.length > 0;
               const goal =
                 err.session_id === practiceSessionId &&
@@ -81,21 +89,14 @@ export function PronunciationFeedback({
                     <span className="practice-journal__tag">
                       {resolveSkillLabel(err.skill_tag, (skillTag) => skillTag)}
                     </span>
-                    {demo ? (
-                      <span className="practice-journal__tag practice-journal__tag--warning">
-                        {t.syntheticBadge}
-                      </span>
-                    ) : err.source === "sgec" && err.is_synthetic === false ? (
+                    {err.source === "sgec" && (
                       <span className="practice-journal__tag">{historyZh.correctionSource}</span>
-                    ) : null}
+                    )}
                   </div>
 
-                  {demo && mixedGrammar && (
-                    <p className="practice-journal__fine-print">{t.syntheticHint}</p>
-                  )}
                   <dl className="practice-journal__comparison">
                     <div className="practice-journal__comparison-row">
-                      <dt>{demo ? historyZh.demoOriginal : t.originalCaption}</dt>
+                      <dt>{t.originalCaption}</dt>
                       <dd
                         lang="en"
                         className="practice-journal__sentence practice-journal__sentence--original"
@@ -146,17 +147,17 @@ export function PronunciationFeedback({
           <h2 className="practice-journal__section-title">{t.scoreLabel}</h2>
           <div
             role="group"
-            aria-describedby={demoScore ? scoreNoteId : undefined}
             className="practice-journal__score"
             aria-label={`${t.scoreLabel}: ${Math.round(assessment.overall_score)}/100`}
           >
-            <span className={`practice-journal__score-value ${scoreColor}`}>
+            <span
+              className={`practice-journal__score-value ${getScoreColor(assessment.overall_score)}`}
+            >
               {Math.round(assessment.overall_score)}
             </span>
             <span className="practice-journal__score-scale">/100</span>
           </div>
 
-          {demoScore && <DemoNote score id={scoreNoteId} />}
           {assessment.phoneme_alignment.length > 0 ? (
             <div className="practice-journal__subsection">
               <h3 className="practice-journal__subsection-title">{t.phonemeTitle}</h3>
@@ -164,19 +165,12 @@ export function PronunciationFeedback({
             </div>
           ) : null}
         </section>
-      ) : grammarErrors.length > 0 ? (
-        <p className="practice-journal__notice">{t.pronunciationUnavailable}</p>
       ) : (
-        // 无发音评估且无语法提示：不暗示“零错误”，语法检测覆盖有限
-        <div
-          data-testid="assessment-no-feedback"
-          className="practice-journal__state practice-journal__state--muted"
-        >
-          <p className="practice-journal__state-title">{t.noFeedbackTitle}</p>
-          <p className="practice-journal__state-copy">{t.noFeedbackBody}</p>
-          <p className="practice-journal__fine-print">{t.noFeedbackNote}</p>
-        </div>
+        <p className="practice-journal__notice">
+          {score ? historyZh.noRecordedScore : t.pronunciationUnavailable}
+        </p>
       )}
+      {grammarErrors.length === 0 && <p className="practice-journal__notice">{t.noFeedbackNote}</p>}
     </div>
   );
 }

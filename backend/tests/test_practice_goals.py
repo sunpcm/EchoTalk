@@ -56,7 +56,20 @@ def test_whole_turn_context_precedes_sentence_matching(skill, variant):
     for example in (correct, error):
         for lead in (
             "Let me read the example aloud.",
+            "Let me read this aloud.",
+            "Here's a model answer.",
+            "Here is the model answer.",
+            "The model answer is:",
+            "I’ll read the sample response out loud.",
+            "Let me give you an example.",
             "My teacher said this.",
+            "I said:",
+            "She says:",
+            "My friend told me the following.",
+            "Um, my teacher said this, uh...",
+            "Um, let me read the example aloud.",
+            "Here is the model answer, um...",
+            "Uh, here is the model answer:",
             "What does this sentence mean?",
             "What does this mean?",
             "What would that mean?",
@@ -72,6 +85,7 @@ def test_whole_turn_context_precedes_sentence_matching(skill, variant):
             "Repeat after me.",
         ):
             assert evaluate_goal(target, 1, [f"{lead} {example}"]) == GoalResult.unknown
+            assert evaluate_goal(target, 1, [lead, example]) == GoalResult.unknown
             assert (
                 evaluate_goal(target, 1, [f"{lead} {example}", correct])
                 == GoalResult.achieved
@@ -87,6 +101,86 @@ def test_whole_turn_context_precedes_sentence_matching(skill, variant):
     assert (
         evaluate_goal(target, 1, [f"Repeat after me. {error}", correct])
         == GoalResult.achieved
+    )
+
+
+@pytest.mark.parametrize("skill", CASES)
+@pytest.mark.parametrize("variant", ["", "_b2"])
+def test_split_reading_cue_only_frames_the_example(skill, variant):
+    target = f"mat_practice_{skill}{variant}:use_target_form"
+    correct, error = CASES[skill]
+    lead = "Let me read the example aloud."
+
+    def result(*turns):
+        return evaluate_goal(target, 1, turns)
+
+    assert result("Okay. " + lead, "  ", "...", correct) == GoalResult.unknown
+    assert result(lead, "Here is the model answer.", error) == GoalResult.unknown
+    assert result(correct, lead, error) == GoalResult.achieved
+    assert result(error, lead, correct) == GoalResult.not_achieved
+    assert result(lead, error, correct) == GoalResult.achieved
+    assert result(lead, correct, error) == GoalResult.not_achieved
+    assert result(lead, f"Hello. {correct}") == GoalResult.unknown
+    assert result(lead, f"Hello. {error}", correct) == GoalResult.achieved
+    assert result(f'{lead} "{error}"', correct) == GoalResult.achieved
+    assert result(lead, error, correct, error) == GoalResult.unknown
+
+
+@pytest.mark.parametrize("skill", CASES)
+@pytest.mark.parametrize("variant", ["", "_b2"])
+def test_reading_cue_survives_only_pauses_and_hesitations(skill, variant):
+    target = f"mat_practice_{skill}{variant}:use_target_form"
+    correct, error = CASES[skill]
+
+    def result(*turns):
+        return evaluate_goal(target, 1, turns)
+
+    for cue in (
+        ["Let me read the example aloud…"],
+        ["Here is the model answer.", "Um."],
+        ["Let me read the example aloud.", "Uh..."],
+        ["Here is the model answer…", "…", "Um, uhh.", "Hmm…"],
+        ["Let me read this aloud. Um.", "UH!"],
+    ):
+        for example in (correct, error):
+            assert result(*cue, example) == GoalResult.unknown
+            assert result(*cue, example, correct) == GoalResult.achieved
+            assert result(*cue, example, error) == GoalResult.not_achieved
+        assert result(*cue, "Um. I was busy.", correct) == GoalResult.achieved
+        assert result(*cue, '"I was busy."', error) == GoalResult.not_achieved
+
+    assert result("Um.", correct) == GoalResult.achieved
+    assert result("Uh...", error) == GoalResult.not_achieved
+    assert result("Um.", correct, "Uh…", error) == GoalResult.unknown
+    assert result(f"Um, {correct}") == GoalResult.unknown
+    assert result(f"{error.rstrip('.')}, uh...") == GoalResult.unknown
+
+
+@pytest.mark.parametrize("skill", CASES)
+@pytest.mark.parametrize("variant", ["", "_b2"])
+def test_only_a_complete_introduction_carries_into_the_next_turn(skill, variant):
+    target = f"mat_practice_{skill}{variant}:use_target_form"
+    correct, error = CASES[skill]
+
+    def result(*turns):
+        return evaluate_goal(target, 1, turns)
+
+    for narration in (
+        "That's not what I said.",
+        "That's what she says.",
+        "That's what my teacher told me.",
+        "Um, I already know the model answer.",
+        "Here is the model answer, um, from yesterday.",
+    ):
+        assert result(correct, narration, error) == GoalResult.unknown
+        assert result(error, narration, correct) == GoalResult.unknown
+        assert result(narration, correct) == GoalResult.achieved
+        assert result(narration, error) == GoalResult.not_achieved
+
+    # Preserve the existing same-turn reporting guard.
+    assert result(correct, f"That's not what I said. {error}") == GoalResult.achieved
+    assert (
+        result(error, f"That's not what I said. {correct}") == GoalResult.not_achieved
     )
 
 

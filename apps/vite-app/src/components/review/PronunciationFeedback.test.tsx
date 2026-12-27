@@ -64,41 +64,47 @@ describe("PronunciationFeedback", () => {
     expect(scoreGroup).toBeInTheDocument();
   });
 
-  it("renders synthetic warning banner with role note when is_synthetic is true", () => {
+  it("演示分和音素不作为个人评估，空态不等于没有错误", () => {
     render(
       <PronunciationFeedback
-        assessment={{ ...mockAssessment, is_synthetic: true }}
+        assessment={{
+          ...mockAssessment,
+          is_synthetic: true,
+          phoneme_alignment: [
+            { position: 0, type: "correct", phoneme: "TH", expected: "TH", actual: "TH" },
+          ],
+        }}
         grammarErrors={[]}
       />,
     );
-    const noteBanner = screen.getByRole("note");
-    expect(noteBanner).toBeInTheDocument();
-    expect(noteBanner).toHaveTextContent(t.syntheticBadge);
-    expect(noteBanner).toHaveTextContent(t.syntheticHint);
+    expect(screen.getByText(historyZh.noPersonalFeedback)).toBeVisible();
+    expect(screen.getByText(t.noFeedbackNote)).toBeVisible();
+    expect(screen.queryByText("85")).toBeNull();
+    expect(screen.queryByText("TH")).toBeNull();
+    expect(screen.queryByRole("group")).toBeNull();
   });
 
-  it("混合来源逐项区分，文本模拟说明与评分关联", () => {
+  it.each([
+    ["demo_mock", "demo_rule"],
+    ["legacy_mock", "legacy_rule"],
+  ])("混合来源只展示并统计真实纠错，%s 和 %s 不能凭冲突标记放行", (scoreSource, ruleSource) => {
     const real = { ...mockGrammarErrors[0], source: "sgec" };
-    const demo = { ...mockGrammarErrors[1], source: "demo_rule", is_synthetic: true };
+    const demo = { ...mockGrammarErrors[1], source: ruleSource, is_synthetic: false };
     render(
       <PronunciationFeedback
-        assessment={{ ...mockAssessment, source: "demo_mock", is_synthetic: true }}
+        assessment={{ ...mockAssessment, source: scoreSource, is_synthetic: false }}
         grammarErrors={[real, demo]}
       />,
     );
-    const [first, second] = screen.getAllByRole("listitem");
-    expect(first).toHaveTextContent(historyZh.correctionSource);
-    expect(first).not.toHaveTextContent(t.syntheticBadge);
-    expect(second).toHaveTextContent(historyZh.demoOriginal);
-    expect(second).toHaveTextContent(t.syntheticBadge);
-    expect(second).not.toHaveTextContent(t.originalCaption);
-    expect(screen.getByRole("group")).toHaveAccessibleDescription(/仅基于文本模拟，未评测录音/);
-    expect(
-      within(screen.getByRole("region", { name: t.grammarTitle })).queryByText(historyZh.scoreHint),
-    ).toBeNull();
+    expect(screen.getByRole("heading", { name: `${t.grammarTitle} (1)` })).toBeVisible();
+    expect(screen.getByRole("listitem")).toHaveTextContent(historyZh.correctionSource);
+    expect(screen.getByText(real.corrected)).toBeVisible();
+    expect(screen.queryByText(demo.original)).toBeNull();
+    expect(screen.getByText(historyZh.noRecordedScore)).toBeVisible();
+    expect(screen.queryByRole("group")).toBeNull();
   });
 
-  it("marks synthetic grammar output while real pronunciation remains distinct", () => {
+  it("模拟纠错不展示，保留真实发音评分", () => {
     render(
       <PronunciationFeedback
         assessment={{ ...mockAssessment, is_synthetic: false }}
@@ -106,12 +112,26 @@ describe("PronunciationFeedback", () => {
       />,
     );
 
-    expect(screen.getByRole("note")).toHaveTextContent(t.syntheticBadge);
-    expect(screen.getAllByText(t.syntheticBadge)).toHaveLength(2);
-    expect(screen.queryByText(historyZh.scoreHint)).toBeNull();
-    expect(
-      within(screen.getByRole("region", { name: t.scoreLabel })).queryByRole("note"),
-    ).toBeNull();
+    expect(screen.getByRole("group", { name: `${t.scoreLabel}: 85/100` })).toBeVisible();
+    expect(screen.queryByText(t.grammarTitle)).toBeNull();
+    expect(screen.queryByText(mockGrammarErrors[0].corrected)).toBeNull();
+    expect(screen.getByText(t.noFeedbackNote)).toBeVisible();
+  });
+
+  it("旧响应缺少来源或模拟标记时不把未知结果算作真实反馈", () => {
+    const missingFlag = {
+      ...mockAssessment,
+      is_synthetic: undefined,
+    } as unknown as AssessmentResponse;
+    render(
+      <PronunciationFeedback
+        assessment={missingFlag}
+        grammarErrors={[{ ...mockGrammarErrors[0], source: "" }]}
+      />,
+    );
+    expect(screen.getByText(historyZh.noPersonalFeedback)).toBeVisible();
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.queryByRole("group")).toBeNull();
   });
 
   it("renders grammar errors with semantic del and ins tags and ARIA labels", () => {

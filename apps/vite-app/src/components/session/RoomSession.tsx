@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { LiveKitRoom, RoomAudioRenderer, useRoomContext } from "@livekit/components-react";
+import { MediaDeviceFailure } from "livekit-client";
 import { dispatchAgent } from "@/lib/api";
 import { arePrincipalsEqual, getAuthSnapshot, subscribeAuthSnapshot } from "@/lib/auth";
 import { logDiagnostic } from "@/lib/diagnostics";
@@ -12,7 +13,7 @@ import {
   type WebLifecycleEvent,
 } from "@/platform";
 import { useConversationStore } from "@/store/conversation";
-import { hasRoomConnection } from "@/store/conversationState";
+import { hasRoomConnection, type ConnectionFailureReason } from "@/store/conversationState";
 import { ActiveConversation } from "./ActiveConversation";
 import { ConnectingView, RoomUnavailableView } from "./ConversationStatusViews";
 import { stopRoomLocalTracks, type TrackHolderRoom } from "./roomAudio";
@@ -68,7 +69,7 @@ export function RoomSession({ sessionId, sessionGen, token, wsUrl }: RoomSession
   }, []);
 
   const failOwnedConnection = useCallback(
-    (revision: number | null, diagnostic?: string): boolean => {
+    (revision: number | null, diagnostic?: string, reason?: ConnectionFailureReason): boolean => {
       if (!isMountedRef.current || revision === null || !isCurrentRevision(revision)) {
         return false;
       }
@@ -86,10 +87,24 @@ export function RoomSession({ sessionId, sessionGen, token, wsUrl }: RoomSession
         logDiagnostic(diagnostic);
       }
       stopRoomLocalTracks(roomRef.current);
-      current.failConnection(sessionId, sessionGen);
+      current.failConnection(sessionId, sessionGen, reason);
       return true;
     },
     [isCurrentRevision, sessionId, sessionGen],
+  );
+
+  // LiveKit may report one denied audio request via both MediaDevicesError
+  // and the failed publication promise. Only the first owned failure wins.
+  const handleError = useCallback(
+    (error: Error) => {
+      const denied = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
+      failOwnedConnection(
+        authorizedRevision,
+        "livekit_connection_failed",
+        denied ? "mic_permission" : undefined,
+      );
+    },
+    [authorizedRevision, failOwnedConnection],
   );
 
   const reconcileNativePendingRef = useRef<(revision: number | null) => void>(() => {});
@@ -427,41 +442,17 @@ export function RoomSession({ sessionId, sessionGen, token, wsUrl }: RoomSession
             latest.failDispatch(sessionId, sessionGen);
           });
       }}
-      onError={() => {
-        const callbackRevision = authorizedRevision;
-        if (callbackRevision === null || !isCurrentRevision(callbackRevision)) {
-          return;
+      onError={handleError}
+      onMediaDeviceFailure={(failure, kind) => {
+        if (
+          (kind === "audioinput" || kind === undefined) &&
+          failure === MediaDeviceFailure.PermissionDenied
+        ) {
+          failOwnedConnection(authorizedRevision, "livekit_connection_failed", "mic_permission");
         }
-        if (!isMountedRef.current) return;
-        const current = useConversationStore.getState();
-        if (current.sessionGen !== sessionGen || current.sessionId !== sessionId) {
-          return;
-        }
-        if (!hasRoomConnection(current)) {
-          return;
-        }
-
-        logDiagnostic("livekit_connection_failed");
-        stopRoomLocalTracks(roomRef.current);
-        current.failConnection(sessionId, sessionGen);
       }}
       onDisconnected={() => {
-        const callbackRevision = authorizedRevision;
-        if (callbackRevision === null || !isCurrentRevision(callbackRevision)) {
-          return;
-        }
-        if (!isMountedRef.current) return;
-        const current = useConversationStore.getState();
-        if (current.sessionGen !== sessionGen || current.sessionId !== sessionId) {
-          return;
-        }
-        if (!hasRoomConnection(current)) {
-          return;
-        }
-
-        logDiagnostic("livekit_disconnected");
-        stopRoomLocalTracks(roomRef.current);
-        current.failConnection(sessionId, sessionGen);
+        failOwnedConnection(authorizedRevision, "livekit_disconnected");
       }}
       data-lk-theme="default"
       className="flex min-h-[60vh] flex-col"

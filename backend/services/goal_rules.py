@@ -28,7 +28,7 @@ from models.goal_evaluation import GoalResult
 from services.goal_evidence import is_non_direct as _is_non_direct
 from services.practice_goals import PRACTICE_HANDLERS
 
-EVALUATOR_VERSION = "deterministic-goal-v3"
+EVALUATOR_VERSION = "deterministic-goal-v4"
 
 
 def _norm(text: str) -> str:

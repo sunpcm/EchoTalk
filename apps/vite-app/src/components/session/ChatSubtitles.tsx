@@ -4,7 +4,7 @@
  * Agent 和 User 的转录流，合并后渲染为聊天气泡。
  */
 
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   useVoiceAssistant,
   useLocalParticipant,
@@ -75,29 +75,41 @@ export function ChatSubtitles() {
     return [...agentMsgs, ...userMsgs].sort((a, b) => a.timestamp - b.timestamp);
   }, [agentTranscription.segments, userTranscription.segments]);
 
-  const latestMessage = messages[messages.length - 1];
-  const latestMessageKey = latestMessage
-    ? JSON.stringify([latestMessage.id, latestMessage.text, latestMessage.isFinal])
-    : "";
-
-  // 新转录到达时仅跟随最新消息；折叠开关不会触发转录订阅或此滚动效应。
-  useEffect(() => {
+  // 在浏览器绘制前处理新增/修订的转录，避免最新气泡短暂落在视口外。
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && followLatestRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [latestMessageKey]);
+  }, [messages, isTranscriptExpanded]);
+
+  // 改变视口或字号时，仅在跟随状态下重新对齐末尾。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followLatestRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const handleTranscriptScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    followLatestRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    followLatestRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+  };
+
+  // 折叠明确切换到最新一句；重新展开时也从最新位置开始。
+  const toggleTranscript = () => {
+    followLatestRef.current = true;
+    setIsTranscriptExpanded((expanded) => !expanded);
   };
 
   const foldLabel = isTranscriptExpanded ? t.collapseTranscript : t.expandTranscript;
 
   return (
-    <div className="practice-transcript h-full">
+    <div className="practice-transcript">
       {/* 标题栏 */}
       <div className="practice-transcript__header">
         <h3 className="practice-transcript__title">{t.title}</h3>
@@ -105,7 +117,7 @@ export function ChatSubtitles() {
           type="button"
           aria-expanded={isTranscriptExpanded}
           aria-controls={transcriptId}
-          onClick={() => setIsTranscriptExpanded((expanded) => !expanded)}
+          onClick={toggleTranscript}
           className="practice-transcript__fold"
         >
           {foldLabel}
@@ -120,6 +132,7 @@ export function ChatSubtitles() {
         aria-live="polite"
         aria-relevant="additions text"
         aria-label={t.title}
+        tabIndex={isTranscriptExpanded ? 0 : -1}
         onScroll={handleTranscriptScroll}
         className="practice-transcript__log"
         data-expanded={isTranscriptExpanded}

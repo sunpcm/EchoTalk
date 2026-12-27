@@ -33,7 +33,7 @@ def test_construction_does_not_run_text_or_reference_resolution():
         "demo_mock", None, "demo-phoneme-rules-v1", True, 0.0
     )
     assert DemoRuleGrammarProvider().metadata == AssessmentMetadata(
-        "demo_rule", None, "demo-grammar-rules-v1", True, 0.5
+        "demo_rule", None, "demo-grammar-rules-v2", True, 0.5
     )
 
 
@@ -125,7 +125,7 @@ async def test_grammar_rules_keep_order_one_finding_per_skill_and_metadata():
     )
     validate_grammar_evaluation(result)
     assert result.metadata == AssessmentMetadata(
-        "demo_rule", None, "demo-grammar-rules-v1", True, 0.5
+        "demo_rule", None, "demo-grammar-rules-v2", True, 0.5
     )
     assert [
         (item.skill_tag, item.original, item.corrected, item.error_type)
@@ -136,7 +136,7 @@ async def test_grammar_rules_keep_order_one_finding_per_skill_and_metadata():
     ]
     for item in result.findings:
         assert item.metadata == AssessmentMetadata(
-            "demo_rule", None, "demo-grammar-rules-v1", True, 0.5
+            "demo_rule", None, "demo-grammar-rules-v2", True, 0.5
         )
 
 
@@ -162,6 +162,36 @@ async def test_actual_demo_corrections(text, original, corrected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("separator", [". ", "!", "? ", "; ", "。", "\n", "\r\n"])
+async def test_demo_grammar_never_combines_sentences_or_turns(separator):
+    provider = DemoRuleGrammarProvider()
+    for left, right in (
+        ("I go to school every day", "Yesterday I walked."),
+        ("Yesterday I walked", "I go to school every day."),
+        ("Yesterday I", "go to school every day."),
+        ("He", "go"),
+        ("I", "goes"),
+    ):
+        result = await provider.evaluate(
+            TranscriptAssessmentInput(left + separator + right)
+        )
+        assert result.findings == ()
+
+
+@pytest.mark.asyncio
+async def test_demo_extracts_only_from_matching_sentence_in_rule_order():
+    result = await DemoRuleGrammarProvider().evaluate(
+        TranscriptAssessmentInput(
+            "I go to school every day. He go.\nYesterday i go. I go yesterday."
+        )
+    )
+    assert [(item.original, item.corrected) for item in result.findings] == [
+        ("i go", "i went"),
+        ("He go", "He goes"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_grammar_zero_is_typed_and_keeps_invocation_metadata():
     result = await DemoRuleGrammarProvider().evaluate(
         TranscriptAssessmentInput("Hello.")
@@ -169,7 +199,7 @@ async def test_grammar_zero_is_typed_and_keeps_invocation_metadata():
     assert isinstance(result, GrammarEvaluation)
     assert result.findings == ()
     assert result.metadata == AssessmentMetadata(
-        "demo_rule", None, "demo-grammar-rules-v1", True, 0.5
+        "demo_rule", None, "demo-grammar-rules-v2", True, 0.5
     )
     validate_grammar_evaluation(result)
 

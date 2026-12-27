@@ -492,9 +492,9 @@ async def _detect_grammar_errors(
     metadata = provider.metadata
     progress.phase = "evaluation"
     try:
-        # Keep demo rules' historical input. SGEC sees turn boundaries, but
-        # only the original individual turns are authoritative for evidence.
-        text = (" " if metadata.is_synthetic else "\n").join(user_turns)
+        # Both grammar providers need turn boundaries. Only the original
+        # individual turns are authoritative for real correction evidence.
+        text = "\n".join(user_turns)
         evaluation = await provider.evaluate(TranscriptAssessmentInput(text))
         validate_grammar_evaluation(evaluation)
         # SGEC copies the trusted invocation's synthetic flag to every finding.
